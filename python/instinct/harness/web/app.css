@@ -440,6 +440,15 @@ details[open] > summary > .disclosure-chevron { transform: rotate(90deg); }
 .mode-model-option small { display: block; font-size: 12px; color: var(--faint); }
 .mode-model-option svg { width: 16px; height: 16px; color: var(--accent-text); stroke-width: 2; visibility: hidden; }
 .mode-model-option[aria-checked="true"] svg { visibility: visible; }
+.mode-model-install { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 9px; border-radius: 8px; }
+.mode-model-install + .mode-model-install, .mode-model-option + .mode-model-install { border-top: 1px solid var(--line); border-top-left-radius: 0; border-top-right-radius: 0; }
+.mode-model-install strong { display: block; font-size: 13px; font-weight: 500; color: var(--muted); }
+.mode-model-install small { display: block; font-size: 11.5px; color: var(--faint); }
+.mode-model-install .model-error { color: var(--danger); }
+.mode-install-btn { flex: none; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); font-size: 12px; font-weight: 500; }
+.mode-install-btn:hover:not(:disabled) { background: var(--raised); border-color: var(--muted); }
+.mode-install-btn:disabled { opacity: .6; cursor: default; }
+.mode-install-btn.ready { border-color: var(--accent); color: var(--accent-text); }
 .effort-slider { -webkit-appearance: none; appearance: none; width: 100%; height: 22px; background: transparent; margin: 2px 0; cursor: pointer; --fill: 0%; }
 .effort-slider::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--ink) var(--fill), var(--line-strong) var(--fill)); }
 .effort-slider::-moz-range-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--ink) var(--fill), var(--line-strong) var(--fill)); }

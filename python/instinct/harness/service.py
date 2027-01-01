@@ -13,7 +13,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-from ..agents.cli import create_pool, worker_identities
+from .. import prepare_models
+from ..agents.cli import _optional_model_present, create_pool, worker_identities
 from ..agents.profiles import CompletionProfile
 from ..agents.protocol import ChatMessage
 from ..agents.runtime import AgentRuntime, RuntimeConfig
@@ -87,6 +88,34 @@ MODEL_NAMES = {
     "850m-looped.engine": "850M-Looped",
     "850M-Looped": "850M-Looped",
 }
+
+INSTALLABLE_MODELS = (
+    {
+        "key": "gemma-4-26b-a4b",
+        "group": "driver",
+        "label": "Gemma 4 26B A4B",
+        "context": 262144,
+        "size_gb": 15.2,
+        "note": "Strongest local driver · delegates to sub-agents",
+    },
+    {
+        "key": "qwen3.5-4b",
+        "group": "subagent",
+        "label": "Qwen3.5-4B",
+        "context": 262144,
+        "size_gb": 2.6,
+        "note": "Fast, lightweight coding & sub-agent model",
+    },
+    {
+        "key": "850m-looped",
+        "group": "looped",
+        "label": "850M-Looped",
+        "context": 8192,
+        "size_gb": 1.7,
+        "note": "Custom 850M recurrent-depth model (R=4..16)",
+    },
+)
+INSTALLABLE_BY_KEY = {item["key"]: item for item in INSTALLABLE_MODELS}
 
 
 def model_label(path: str) -> str:
@@ -180,6 +209,9 @@ class AppService:
         self._restart_mcp = False
         self.hooks = hooks
         self.worker_status: list[dict] = []
+        self.model_root = Path(__file__).resolve().parents[3]
+        self._model_installs: dict[str, dict[str, Any]] = {}
+        self._model_install_tasks: dict[str, asyncio.Task] = {}
         self.closing = False
         self._closed = False
         self.conversations = ConversationController(self)
@@ -316,6 +348,70 @@ class AppService:
                     "context": worker.get("max_model_length"),
                 }
         return list(choices.values())
+
+    def model_catalog(self) -> list[dict]:
+        """Known installable local models and their installed/active state."""
+        active_groups = {model["id"] for model in self.models()}
+        entries = []
+        for spec in INSTALLABLE_MODELS:
+            key = spec["key"]
+            _, _, rel_dir = prepare_models.MODELS[key]
+            target = self.model_root / rel_dir
+            installed = (
+                target.is_dir()
+                and any(target.glob("*.safetensors"))
+                and _optional_model_present(str(target))
+            )
+            install_state = self._model_installs.get(key) or {}
+            if spec["group"] in active_groups:
+                status = "active"
+            elif install_state.get("status") == "installing":
+                status = "installing"
+            elif installed:
+                status = "restart_required"
+            elif install_state.get("status") == "error":
+                status = "error"
+            else:
+                status = "available"
+            entries.append(
+                {
+                    **spec,
+                    "active": status == "active",
+                    "installed": installed,
+                    "status": status,
+                    "error": install_state.get("error") if status == "error" else None,
+                }
+            )
+        return entries
+
+    async def install_model(self, payload: dict) -> dict:
+        if (
+            not isinstance(payload, dict)
+            or set(payload) != {"key"}
+            or payload.get("key") not in INSTALLABLE_BY_KEY
+        ):
+            raise ValueError("unknown model key")
+        key = payload["key"]
+        existing = self._model_install_tasks.get(key)
+        if existing is not None and not existing.done():
+            return {"key": key, "status": "installing", "catalog": self.model_catalog()}
+        self._model_installs[key] = {"status": "installing", "error": None}
+
+        async def download():
+            try:
+                await asyncio.to_thread(prepare_models.prepare, key, self.model_root)
+                self._model_installs[key] = {"status": "installed", "error": None}
+            except asyncio.CancelledError:
+                self._model_installs.pop(key, None)
+                raise
+            except Exception as exc:  # noqa: BLE001
+                self._model_installs[key] = {
+                    "status": "error",
+                    "error": f"{type(exc).__name__}: {exc}"[:240],
+                }
+
+        self._model_install_tasks[key] = asyncio.create_task(download())
+        return {"key": key, "status": "installing", "catalog": self.model_catalog()}
 
     def live(self) -> dict:
         """In-flight generations with the text decoded so far, plus workers."""
@@ -867,7 +963,13 @@ class AppService:
         if method == "GET" and path == "/api/live":
             return self.live()
         if method == "GET" and path == "/api/models":
-            return {"models": self.models(), "efforts": list(EFFORT_BUDGETS)}
+            return {
+                "models": self.models(),
+                "catalog": self.model_catalog(),
+                "efforts": list(EFFORT_BUDGETS),
+            }
+        if method == "POST" and path == "/api/models/install":
+            return await self.install_model(payload)
         if method == "GET" and path == "/api/state":
             return await self.state()
         if method == "POST" and path == "/api/backend/start":
@@ -1000,6 +1102,12 @@ class AppService:
             if not job.done():
                 job.cancel()
         await asyncio.gather(*self.jobs.values(), return_exceptions=True)
+        for task in self._model_install_tasks.values():
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(
+            *self._model_install_tasks.values(), return_exceptions=True
+        )
         try:
             outcomes = await asyncio.gather(
                 *(client.close() for client in self.mcp_clients),

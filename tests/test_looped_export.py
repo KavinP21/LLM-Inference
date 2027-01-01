@@ -378,3 +378,54 @@ def test_mixed_pool_native_tools_and_8k_plain_chat(tmp_path: Path) -> None:
             await svc.close()
 
     asyncio.run(run_check())
+
+
+def test_model_catalog_and_install_allowlist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from instinct import prepare_models
+    from instinct.harness.service import AppService
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    svc = AppService(ws, tmp_path / "state", demo=True)
+    svc.model_root = tmp_path
+    called: list[tuple[str, Path]] = []
+
+    def fake_prepare(name: str, root: Path = Path(".")) -> dict:
+        called.append((name, root))
+        _, _, rel = prepare_models.MODELS[name]
+        out = root / rel
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "config.json").write_text("{}")
+        (out / "model.safetensors").write_bytes(b"0" * 16)
+        return {"name": name, "directory": str(out), "bytes": 16}
+
+    monkeypatch.setattr(prepare_models, "prepare", fake_prepare)
+
+    async def check() -> None:
+        try:
+            listing = await svc.dispatch("GET", "/api/models", {})
+            keys = [entry["key"] for entry in listing["catalog"]]
+            assert keys == ["gemma-4-26b-a4b", "qwen3.5-4b", "850m-looped"]
+            assert all(entry["status"] == "available" for entry in listing["catalog"])
+
+            with pytest.raises(ValueError, match="unknown model key"):
+                await svc.dispatch("POST", "/api/models/install", {"key": "../evil"})
+
+            started = await svc.dispatch(
+                "POST", "/api/models/install", {"key": "qwen3.5-4b"}
+            )
+            assert started["status"] == "installing"
+            await svc._model_install_tasks["qwen3.5-4b"]
+            after = await svc.dispatch("GET", "/api/models", {})
+            qwen = next(e for e in after["catalog"] if e["key"] == "qwen3.5-4b")
+            assert qwen["installed"] is True
+            assert qwen["status"] == "restart_required"
+            assert called == [("qwen3.5-4b", tmp_path)]
+        finally:
+            await svc.close()
+
+    asyncio.run(check())

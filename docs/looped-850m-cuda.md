@@ -72,5 +72,31 @@ Zero-Python C++/CUDA benchmark (`instinct-bench-looped <engine> [depth] [prompt_
 | `Iter 0: Naive` | Unfused `add + rmsnorm`, recomputed `H*W_h^T` every loop, no KV sharing, 1-warp GQA, eager launches | Baseline |
 | `Iter 1: Split-Adapter + Fused Norm` | Hoists `Q = H*W_h^T` once (`beta=1.0` cuBLASLt epilogue) + vectorized `bf16x2` fused Sandwich residual RMSNorm | Kernel launches + adapter HBM reads |
 | `Iter 2: KV-Share + Split-K GQA` | Odd loops skip K/V projection & writes (`kv_share_interval=2`) + FlashDecoding Split-K cooperative 4:1 GQA head-group kernel | Attention DRAM reads (4x fewer KV loads) + SM occupancy |
-| `Iter 3: INT8 Paged KV Cache` | Per-head-token symmetric INT8 KV (`1 B` + FP16 scale) | 2x KV capacity & attention bandwidth at 4K-8K context |
-| `Iter 4: CUDA Graphs Decode` | Single `cudaGraphLaunch` per decode step across all `R` loops | Eliminates ~320 CPU kernel-launch stalls/token on `B=1` |
+| `Iter 3: INT8 Paged KV Cache` | Per-head-token symmetric INT8 KV (`1 B` + FP16 scale, `uint2` 64-bit coalesced loads) | 2x KV capacity & attention bandwidth at 4K-8K context |
+| `Iter 4: CUDA Graphs Decode` | Single `cudaGraphLaunch` per decode step across all `R` loops (`4a` BF16 KV, `4b` INT8 KV) | Eliminates ~320 CPU kernel-launch stalls/token on `B=1` |
+
+## 5. Measured Results on RTX 3070 Ti (8 GB GDDR6X, 608.1 GB/s, CUDA 13.5)
+
+- **CUDA unit tests (`instinct_cuda_tests`):** `2/2` passed (`0.99s`).
+- **PyTorch vs. C++/CUDA parity (`R=8`, 36 effective layers, identical `s_0`):**
+  - `Iter 0` (naive BF16): `max_abs = 0.2188`, `mean_abs = 0.0473`, `cos = 0.999928`, `top1 = 2068` (MATCH)
+  - `Iter 2` (fused + Split-K BF16): `max_abs = 0.1875`, `mean_abs = 0.0611`, `cos = 0.999924`, `top1 = 2068` (MATCH)
+  - `Iter 3` (INT8 paged KV): `max_abs = 0.1406`, `mean_abs = 0.0242`, `cos = 0.999961`, `top1 = 2068` (MATCH)
+  - `Iter 0` vs. `Iter 4` (CUDA Graphs): exact token-for-token greedy decode agreement.
+
+| Workload | `Iter 0` Naive | `Iter 1` Split-Adapter + Fused Norm | `Iter 2` KV-Share + Split-K GQA | `Iter 4` + CUDA Graphs | Speedup | Achieved BW |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `B=1, R=4` (256 ctx) | 52.0 tok/s | 52.5 tok/s | 96.3 tok/s | **103.3 tok/s** | 1.99× | 395.5 GB/s (65.0%) |
+| `B=1, R=6` (256 ctx) | 37.4 tok/s | 37.9 tok/s | 69.8 tok/s | **73.1 tok/s** | 1.95× | 382.8 GB/s (62.9%) |
+| `B=1, R=8` (256 ctx) | 29.3 tok/s | 31.2 tok/s | 54.5 tok/s | **63.3 tok/s** | 2.16× | 420.7 GB/s (69.2%) |
+| `B=8, R=8` (256 ctx) | 207.7 tok/s | 209.9 tok/s | 326.5 tok/s | **333.0 tok/s** | 1.60× | 293.2 GB/s (48.2%) |
+| `B=4, R=8` (1536 ctx) | 37.9 tok/s | 38.0 tok/s | **135.5 tok/s** | 123.6 tok/s | 3.58× | 230.9 GB/s (38.0%) |
+
+*(Table above reflects scalar INT8 KV loads prior to `uint2` vectorization in `6af0629`; `Iter 4a/4b` in `bench_looped.cu` now reports both BF16 and vectorized INT8 CUDA Graphs.)*
+
+## 6. Running the Instinct Web App on RTX 3070 Ti
+
+```bash
+python -c "from huggingface_hub import snapshot_download; snapshot_download('kavin251/850M-Looped', local_dir='models/850m-looped-tok', allow_patterns=['*.json'])"
+instinct-server --config examples/agents-looped-cuda.json --workspace . --open
+```

@@ -10,8 +10,8 @@
     policy: "review", drafts: new Map(), turns: new Map(), busyApprovals: new Set(),
     requests: new Map(), sendError: "", signatures: new WeakMap(), commandIndex: 0,
     draftStorage: null, acknowledged: new Map(), policyTouched: false,
-    models: [], live: null, liveVersion: null, stream: null, streaming: false, chatQuery: "",
-    newChat: { model: null, effort: "off" },
+    models: [], catalog: [], live: null, liveVersion: null, stream: null, streaming: false, chatQuery: "",
+    newChat: { model: null, effort: null },
     git: { status: null, loading: false, updated: 0, selected: null, diff: null, diffLoading: false, diffVersion: 0 },
     mediaDrafts: new Map(), imageCache: new Map(), imageRequests: new Map(), inFlightMedia: new Set(),
     dev: { open: false, tab: "agents", data: null, error: "", loading: false, loadingRequest: false, version: 0,
@@ -614,13 +614,51 @@
     const chosen = state.models.find((entry) => entry.id === model) || state.models[0];
     const efforts = activeEfforts(chosen);
     const level = Math.max(0, efforts.findIndex(([value]) => value === effort));
-    $("mode-picker").hidden = demo && state.models.length < 2;
-    $("mode-model").textContent = chosen ? shortLabel(chosen.label) : "Model";
+    const uninstalled = state.catalog.filter((entry) => !entry.active);
+    $("mode-picker").hidden = demo && state.models.length < 2 && uninstalled.length === 0;
+    $("mode-model").textContent = chosen ? shortLabel(chosen.label) : "Models";
     $("mode-effort").textContent = demo ? "" : efforts[level][1];
-    $("mode-models-section").hidden = state.models.length < 2;
+    $("mode-models-section").hidden = state.models.length < 2 && uninstalled.length === 0;
     $("mode-effort-section").hidden = demo;
-    patch($("mode-models"), state.models.map((entry) => `<button type="button" role="radio" class="mode-model-option" data-model="${escape(entry.id)}" aria-checked="${entry.id === chosen?.id}"><span><strong>${escape(entry.label)}</strong><small>${escape([MODEL_NOTES[entry.id], entry.context ? `${Math.round(entry.context / 1024)}K context` : ""].filter(Boolean).join(" · "))}</small></span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 10.5l3 3 7-7"></path></svg></button>`).join(""));
+    const activeHtml = state.models.map((entry) => `<button type="button" role="radio" class="mode-model-option" data-model="${escape(entry.id)}" aria-checked="${entry.id === chosen?.id}"><span><strong>${escape(entry.label)}</strong><small>${escape([MODEL_NOTES[entry.id], entry.context ? `${Math.round(entry.context / 1024)}K context` : ""].filter(Boolean).join(" · "))}</small></span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 10.5l3 3 7-7"></path></svg></button>`).join("");
+    const catalogHtml = uninstalled.map((entry) => {
+      const meta = [entry.note, `${entry.size_gb} GB`, `${Math.round(entry.context / 1024)}K`].filter(Boolean).join(" · ");
+      const action = entry.status === "installing"
+        ? `<button type="button" class="mode-install-btn" disabled>Installing…</button>`
+        : entry.status === "restart_required"
+        ? `<button type="button" class="mode-install-btn ready" data-restart-models="1">Restart</button>`
+        : `<button type="button" class="mode-install-btn" data-install-model="${escape(entry.key)}">${entry.status === "error" ? "Retry" : "Install"}</button>`;
+      const sub = entry.status === "error" && entry.error
+        ? `<small class="model-error">${escape(entry.error)}</small>`
+        : `<small>${escape(entry.status === "restart_required" ? "Downloaded · restart Instinct to use" : meta)}</small>`;
+      return `<div class="mode-model-install"><span><strong>${escape(entry.label)}</strong>${sub}</span>${action}</div>`;
+    }).join("");
+    patch($("mode-models"), activeHtml + catalogHtml);
     if (document.activeElement !== $("effort-slider")) showEffort(level);
+  }
+  let modelPollTimer = null;
+  async function loadModels() {
+    try {
+      const res = await api("/api/models");
+      state.models = res.models || [];
+      state.catalog = res.catalog || [];
+      renderSelects();
+      const installing = state.catalog.some((entry) => entry.status === "installing");
+      clearTimeout(modelPollTimer);
+      if (installing) modelPollTimer = setTimeout(loadModels, 3000);
+    } catch {}
+  }
+  async function installModel(key) {
+    try {
+      const res = await api("/api/models/install", { key });
+      if (res.catalog) state.catalog = res.catalog;
+      renderSelects();
+      toast("Downloading model in the background…");
+      clearTimeout(modelPollTimer);
+      modelPollTimer = setTimeout(loadModels, 3000);
+    } catch (error) {
+      toast(error.message, true);
+    }
   }
   function showEffort(level) {
     const efforts = activeEfforts();
@@ -1732,6 +1770,10 @@
   });
   $("mode-button").addEventListener("click", () => toggleModePanel());
   $("mode-models").addEventListener("click", (event) => {
+    const install = event.target.closest("[data-install-model]");
+    if (install) { installModel(install.dataset.installModel); return; }
+    const restart = event.target.closest("[data-restart-models]");
+    if (restart) { restartForHost({ restart: true }); return; }
     const option = event.target.closest("[data-model]");
     if (!option || option.getAttribute("aria-checked") === "true") return;
     changeSetting("model", option.dataset.model).then(renderSelects);
@@ -2107,7 +2149,7 @@
       return;
     }
     try { Object.assign(state.newChat, JSON.parse(localStorage.getItem("instinct-new-chat") || "{}")); } catch {}
-    try { state.models = (await api("/api/models")).models || []; } catch {}
+    await loadModels();
     loadSettings();
     loadProjects();
     let sidebar = null;

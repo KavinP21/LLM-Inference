@@ -5,9 +5,11 @@ transformers such as `kavin251/850M-Looped`) on Apple silicon and NVIDIA GPUs.
 It includes a macOS workspace app and an inference engine usable from Python or C++.
 
 The app streams replies, per-call latency/throughput telemetry, and tool activity.
-Pick a project folder and choose whether edits need review. You can rewind a chat
-and restore the files it changed. Long chats reuse the prompt cache when possible
-and summarize older turns as the context fills.
+On first launch, Gemma 4 26B, Qwen3.5-4B, and `850M-Looped` appear directly in
+the model picker and can be installed from the UI. Pick a project folder and
+choose whether edits need review. You can rewind a chat and restore the files it
+changed. Long chats reuse the prompt cache when possible and summarize older
+turns as the context fills.
 
 [Install and use the Mac app](docs/app.md). [Share your models with anyone, anywhere](docs/guests.md), with
 their files kept on their own computer.
@@ -60,6 +62,24 @@ smoke test and correctness checks against Transformers.
 [Raw results](benchmarks/results/paged-arena-m3-max-2026-10-30/) include the
 workload and run settings.
 
+#### `kavin251/850M-Looped` on NVIDIA RTX 3070 Ti (C++20 / CUDA 13.5, SM 8.6)
+
+Measured with `instinct-bench-looped` (64 decode tokens after prefill + 4 warmups,
+608.1 GB/s peak GDDR6X bandwidth). Prefill logits match PyTorch BF16 at
+`cos = 0.99996` (`top-1` match at `R=8`), and `Iter 0` matches `Iter 4`
+token-for-token under greedy decoding.
+
+| Workload | `Iter 0` Naive | `Iter 1` Split-Adapter + Fused Norm | `Iter 2` KV-Share + Split-K GQA | `Iter 4` + CUDA Graphs | Speedup | Peak BW |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `B=1, R=4` (20L, 256 ctx) | 52.0 tok/s | 52.5 tok/s | 96.3 tok/s | **103.3 tok/s** | 1.99× | 65.0% |
+| `B=1, R=6` (28L, 256 ctx) | 37.4 tok/s | 37.9 tok/s | 69.8 tok/s | **73.1 tok/s** | 1.95× | 62.9% |
+| `B=1, R=8` (36L, 256 ctx) | 29.3 tok/s | 31.2 tok/s | 54.5 tok/s | **63.3 tok/s** | 2.16× | 69.2% |
+| `B=8, R=8` (36L, 256 ctx) | 207.7 tok/s | 209.9 tok/s | 326.5 tok/s | **333.0 tok/s** | 1.60× | 48.2% |
+| `B=4, R=8` (36L, 1536 ctx) | 37.9 tok/s | 38.0 tok/s | **135.5 tok/s** | 123.6 tok/s | 3.58× | 38.0% |
+
+See [docs/looped-850m-cuda.md](docs/looped-850m-cuda.md) for full build, export,
+and parity instructions.
+
 ### Status
 
 | Area | Where it stands |
@@ -68,8 +88,8 @@ workload and run settings.
 | Gemma 3 on MLX | 3 of 4 continuations match exactly; the 4th diverges after 25 tokens at an FP16 near-tie |
 | 256K context | Gemma 4 answers from a 262K-token prompt and releases every page afterwards; prefill takes 29 minutes |
 | NVIDIA via MLX | Custom CUDA kernels for paged decode attention and Qwen3.5's gated delta rule, with a portable fallback. They compile for Turing through Hopper and match float64 references under a CPU emulator in CI, but **haven't run on an NVIDIA GPU yet**. An 8 GB RTX 3070 Ti runs Qwen3.5; Gemma 4 needs 20 GB or more. See [NVIDIA setup](docs/nvidia.md). |
-| 850M-Looped on MLX | Runs `kavin251/850M-Looped` (safetensors or v4 `.engine`) on Apple silicon with `mx.compile`-fused Sandwich RMSNorm/SwiGLU/YaRN RoPE, hoisted split-adapter, and `kv_share_interval=2` on the paged KV arena |
-| C++ CUDA engine | Compiles in CI (`nvidia/cuda:12.6.3`, SM 8.6). Supports Qwen2 FP16 (`v2`) and `kavin251/850M-Looped` recurrent-depth BF16 (`v4`: split-adapter `beta=1.0`, fused `bf16x2` Sandwich RMSNorm/SwiGLU, cross-loop KV sharing, `uint4`-coalesced FlashDecoding Split-K 4:1 GQA, INT8 paged KV, CUDA Graphs, `HaltingGate`). See [850M-Looped CUDA guide](docs/looped-850m-cuda.md). |
+| 850M-Looped on MLX | Runs `kavin251/850M-Looped` (safetensors or v4 `.engine`) on Apple silicon with `mx.compile`-fused Sandwich RMSNorm/SwiGLU/YaRN RoPE, hoisted split-adapter, `kv_share_interval=2`, and per-turn depth selection (`Fast R=4` / `Low R=6` / `Medium R=8` / `High R=16`). Verified at `~34–39 tok/s` (`R=8/4`) on M3 Max with `0.038` mean BF16 logit diff vs PyTorch. |
+| C++ CUDA engine | Verified on RTX 3070 Ti (CUDA 13.5, SM 8.6) and CI (`nvidia/cuda:12.6.3`). Supports Qwen2 FP16 (`v2`) and `kavin251/850M-Looped` BF16 (`v4`: split-adapter `beta=1.0`, fused `bf16x2` Sandwich RMSNorm/SwiGLU, cross-loop KV sharing, vectorized `uint4`/`uint2` FlashDecoding Split-K 4:1 GQA, INT8 paged KV, CUDA Graphs, `HaltingGate`). Achieves `103.3 tok/s` (`R=4`) / `63.3 tok/s` (`R=8`, 69.2% GDDR6X peak) and `cos = 0.99996` vs PyTorch. See [850M-Looped CUDA guide](docs/looped-850m-cuda.md). |
 
 See [docs/roadmap.md](docs/roadmap.md) for what's next.
 
