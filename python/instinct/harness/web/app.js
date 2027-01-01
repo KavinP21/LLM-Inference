@@ -601,9 +601,11 @@
   function shortLabel(label) { return String(label || "").replace(/\s+\d+B(\s+A\d+B)?/g, "").replace(/-\d+B$/, ""); }
   function currentMode() {
     const chat = state.detail?.chat;
+    const model = chat?.model || state.newChat.model || state.models[0]?.id;
+    const chosen = state.models.find((entry) => entry.id === model) || state.models[0];
     return {
-      model: chat?.model || state.newChat.model || state.models[0]?.id,
-      effort: chat?.effort || state.newChat.effort || "off",
+      model,
+      effort: chat?.effort || state.newChat.effort || (isLoopedModel(chosen) ? "medium" : "off"),
     };
   }
   function renderSelects() {
@@ -964,8 +966,9 @@
     renderComposer();
     const request = selected ? { message, request_id: requestId } : { message, policy: state.policy, request_id: requestId };
     if (!selected) {
+      const mode = currentMode();
       if (state.newChat.model && state.models.some((model) => model.id === state.newChat.model)) request.model = state.newChat.model;
-      if (state.newChat.effort && state.overview?.mode !== "demo") request.effort = state.newChat.effort;
+      if (state.overview?.mode !== "demo" && (state.newChat.effort || mode.effort !== "off")) request.effort = mode.effort;
     }
     if (images.length) {
       request.media = images.map((image) => ({ type: "image", mime: image.mime, sha256: image.sha256, data: image.data }));

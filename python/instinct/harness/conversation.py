@@ -137,11 +137,7 @@ class ConversationRuntime(AgentRuntime):
 
     def _system_prompt(self, config, *, task="", **kwargs):
         if self._plain_chat_mode(config):
-            return (
-                "You are Instinct, a concise and helpful local AI assistant. "
-                "Answer the user's request directly and clearly in plain text or Markdown. "
-                "Be honest about what you know and do not invent file contents or tool results you have not seen."
-            )
+            return "You are a helpful, concise assistant."
         return super()._system_prompt(config, task=task, **kwargs) + (
             "\nConversation behavior: Answer the latest user request naturally and "
             "concisely, replying in plain text or Markdown. Greetings, explanations "

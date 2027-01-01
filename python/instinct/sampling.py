@@ -22,6 +22,7 @@ class SamplingParams:
     top_p: float = 1.0
     top_k: int = 0
     min_p: float = 0.0
+    repetition_penalty: float = 1.0
     seed: int | None = None
 
     def __post_init__(self) -> None:
@@ -33,6 +34,11 @@ class SamplingParams:
             raise ValueError("top_k must be a non-negative integer")
         if not 0.0 <= self.min_p < 1.0:
             raise ValueError("min_p must be in [0, 1)")
+        if not (
+            math.isfinite(self.repetition_penalty)
+            and 1.0 <= self.repetition_penalty <= 2.0
+        ):
+            raise ValueError("repetition_penalty must be between 1 and 2")
         if self.seed is not None and type(self.seed) is not int:
             raise ValueError("seed must be an integer")
 
@@ -45,13 +51,30 @@ GREEDY = SamplingParams()
 
 
 def sample(
-    mx: Any, logits: Any, params: list[SamplingParams], steps: list[int]
+    mx: Any,
+    logits: Any,
+    params: list[SamplingParams],
+    steps: list[int],
+    recent_tokens: list[np.ndarray] | None = None,
 ) -> list[int]:
     """Pick one token per row of ``logits`` (``[batch, vocab]``, float32).
 
     ``steps`` counts tokens each request has generated, which with its seed
     makes seeded sampling reproducible regardless of batch composition.
     """
+    if recent_tokens is not None and any(p.repetition_penalty != 1.0 for p in params):
+        adjusted = np.array(logits, dtype=np.float32, copy=True)
+        for row_idx, (p, seen) in enumerate(zip(params, recent_tokens)):
+            if p.repetition_penalty == 1.0 or seen.size == 0:
+                continue
+            unique = np.unique(seen[-128:])
+            vals = adjusted[row_idx, unique]
+            adjusted[row_idx, unique] = np.where(
+                vals > 0.0,
+                vals / p.repetition_penalty,
+                vals * p.repetition_penalty,
+            )
+        logits = mx.array(adjusted, dtype=mx.float32)
     tokens = [0] * len(params)
     greedy = [i for i, p in enumerate(params) if p.greedy]
     if greedy:

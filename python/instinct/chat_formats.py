@@ -50,7 +50,7 @@ QWEN35 = ChatFamily(
     "qwen3_5", "qwen3_coder_xml", "<think>", "</think>", "<|im_end|>", 0.7, 0.8, 20
 )
 RECURRENT_DEPTH = ChatFamily(
-    "recurrent_depth", "json", "<think>", "</think>", "<|im_end|>", 0.7, 0.9, 40
+    "recurrent_depth", "json", "<think>", "</think>", "<|im_end|>", 0.6, 0.9, 40
 )
 GENERIC = ChatFamily(
     "generic", "json", "<think>", "</think>", "<|im_end|>", 0.7, 0.9, 40

@@ -508,11 +508,17 @@ class MlxEngine:
         return [self._emit(r, t) for r, t in zip(requests, tokens)]
 
     def _choose(self, requests: list[Request], logits: Any) -> list[int]:
+        recent = (
+            [r.tokens for r in requests]
+            if any(r.sampling.repetition_penalty != 1.0 for r in requests)
+            else None
+        )
         tokens = sample(
             self.mx,
             logits,
             [r.sampling for r in requests],
             [len(r.output) for r in requests],
+            recent_tokens=recent,
         )
         return [r.forced.popleft() if r.forced else t for r, t in zip(requests, tokens)]
 

@@ -209,12 +209,21 @@ def test_recurrent_depth_mlx_engine_prefill_and_decode(tmp_path: Path) -> None:
 
 def test_recurrent_depth_effort_mapping() -> None:
     from instinct.chat_formats import RECURRENT_EFFORT_DEPTH, recurrent_depth_for
+    from instinct.sampling import SamplingParams
 
     assert RECURRENT_EFFORT_DEPTH == {"off": 4, "low": 6, "medium": 8, "high": 16}
     assert recurrent_depth_for("off") == 4
     assert recurrent_depth_for("high") == 16
     with pytest.raises(ValueError):
         recurrent_depth_for("ultra")
+    assert (
+        SamplingParams(
+            temperature=0.6, min_p=0.05, repetition_penalty=1.1
+        ).repetition_penalty
+        == 1.1
+    )
+    with pytest.raises(ValueError):
+        SamplingParams(repetition_penalty=0.9)
 
 
 def test_load_config_skips_weightless_optional_dir_and_clamps_driver(

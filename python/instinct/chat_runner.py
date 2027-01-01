@@ -647,14 +647,17 @@ class ChatRunner:
             budget = thinking_budget(effort)
             thinking = budget is not None
         family = self.family
+        is_recurrent = self.model_type == "recurrent_depth"
         if temperature is None:
             # Greedy without thinking keeps tool calls deterministic; thinking
-            # uses the model card's sampling.
-            temperature = family.temperature if thinking else 0.0
+            # and recurrent-depth chat use the model family's recommended sampling.
+            temperature = family.temperature if (thinking or is_recurrent) else 0.0
         sampling = SamplingParams(
             temperature=temperature,
             top_p=family.top_p if top_p is None else top_p,
             top_k=family.top_k if top_k is None else top_k,
+            min_p=0.05 if (is_recurrent and temperature > 0.0) else 0.0,
+            repetition_penalty=1.1 if is_recurrent else 1.0,
             seed=seed,
         )
         render_key = _render_key(tools, thinking, recurrence_depth)
