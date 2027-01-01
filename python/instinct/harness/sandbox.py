@@ -96,9 +96,7 @@ def profile(workspace: Path, *, network: bool, shell_files: bool = False) -> str
         + ' (literal "/dev/dtracehelper") (regex #"^/dev/tty") (regex #"^/dev/fd/"))))',
     ]
     if not shell_files:
-        blocked = [
-            f"(subpath {_quote(home / name)})" for name in SENSITIVE_READ_PATHS
-        ]
+        blocked = [f"(subpath {_quote(home / name)})" for name in SENSITIVE_READ_PATHS]
         blocked.append(f"(subpath {_quote(workspace.resolve() / '.instinct')})")
         rules.append("(deny file-read-data (require-any " + " ".join(blocked) + "))")
     if not network:

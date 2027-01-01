@@ -56,11 +56,15 @@ def main() -> int:
     print(f"Prompt tokens: {len(input_ids)} | depth R={args.depth}")
 
     print("Loading PyTorch reference model in BF16 on CUDA...")
-    ref_model = AutoModelForCausalLM.from_pretrained(
-        args.source,
-        trust_remote_code=True,
-        dtype=torch.bfloat16,
-    ).to("cuda").eval()
+    ref_model = (
+        AutoModelForCausalLM.from_pretrained(
+            args.source,
+            trust_remote_code=True,
+            dtype=torch.bfloat16,
+        )
+        .to("cuda")
+        .eval()
+    )
 
     # Build a single deterministic initial state s_0 to inject into BOTH engines so
     # PRNG differences (PyTorch Philox vs CUDA Philox) are factored out of logit diffs.
@@ -163,10 +167,14 @@ def main() -> int:
 
     assert _cosine(l_iter0, ref_logits) > 0.999, "Iter 0 BF16 cosine parity failed"
     assert _cosine(l_iter2, ref_logits) > 0.999, "Iter 2 BF16 cosine parity failed"
-    assert int(np.argmax(l_iter2)) == ref_top1, "Iter 2 top-1 token disagrees with PyTorch"
+    assert int(np.argmax(l_iter2)) == ref_top1, (
+        "Iter 2 top-1 token disagrees with PyTorch"
+    )
     assert _cosine(l_iter3, ref_logits) > 0.995, "INT8 KV cosine parity failed"
 
-    print("\n2. Multi-step Greedy Decode Toggle Invariance (Iter 0 vs Iter 4 CUDA Graphs):")
+    print(
+        "\n2. Multi-step Greedy Decode Toggle Invariance (Iter 0 vs Iter 4 CUDA Graphs):"
+    )
     eos = [tok.eos_token_id] if tok.eos_token_id is not None else []
     opts_naive = _instinct.LoopedRuntimeOptions()
     opts_naive.recurrence_depth = args.depth
@@ -201,7 +209,9 @@ def main() -> int:
     if toks_naive != toks_fast:
         print(f"  NOTE: minor BF16 rounding divergence: {toks_naive} vs {toks_fast}")
     else:
-        print("  Exact token-for-token match between Iter 0 (naive) and Iter 4 (CUDA Graphs).")
+        print(
+            "  Exact token-for-token match between Iter 0 (naive) and Iter 4 (CUDA Graphs)."
+        )
 
     print("\nALL PARITY CHECKS PASSED.")
     return 0

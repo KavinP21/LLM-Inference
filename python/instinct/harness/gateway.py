@@ -419,7 +419,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self.gateway.end_session(self._cookie())
                 secure = (
                     ""
-                    if self.headers.get("Host", "").startswith(("127.0.0.1", "localhost"))
+                    if self.headers.get("Host", "").startswith(
+                        ("127.0.0.1", "localhost")
+                    )
                     else "; Secure"
                 )
                 return self._json(

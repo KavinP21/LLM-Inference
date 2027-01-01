@@ -44,7 +44,9 @@ def _load_source(source: str) -> tuple[dict[str, Any], dict[str, torch.Tensor]]:
         else:
             with safe_open(str(path), framework="pt", device="cpu") as f:
                 raw_meta = f.metadata() or {}
-            cfg = {k: json.loads(v) if k != "format" else v for k, v in raw_meta.items()}
+            cfg = {
+                k: json.loads(v) if k != "format" else v for k, v in raw_meta.items()
+            }
         return cfg, load_file(str(path), device="cpu")
 
     if path.is_file():
@@ -101,13 +103,19 @@ def export_looped_engine(source: str, output_path: Path) -> dict[str, Any]:
     prelude_layers = int(mcfg.get("prelude_layers", 2))
     core_layers = int(mcfg.get("core_layers", 4))
     coda_layers = int(mcfg.get("coda_layers", 2))
-    default_recurrence = int(cfg.get("default_recurrence", mcfg.get("mean_recurrence", 8)))
-    max_pos = int(cfg.get("max_position_embeddings", cfg.get("supported_context", 8192)))
+    default_recurrence = int(
+        cfg.get("default_recurrence", mcfg.get("mean_recurrence", 8))
+    )
+    max_pos = int(
+        cfg.get("max_position_embeddings", cfg.get("supported_context", 8192))
+    )
     orig_max_pos = int(
         cfg.get("original_max_position_embeddings", mcfg.get("block_size", 2048))
     )
     rope_theta = float(cfg.get("rope_theta", mcfg.get("rope_base", 50000.0)))
-    rope_factor = float(cfg.get("rope_factor", max(1.0, max_pos / max(1, orig_max_pos))))
+    rope_factor = float(
+        cfg.get("rope_factor", max(1.0, max_pos / max(1, orig_max_pos)))
+    )
     if max_pos > orig_max_pos and rope_factor <= 1.0:
         rope_factor = float(max_pos) / float(orig_max_pos)
     rms_norm_eps = float(cfg.get("rms_norm_eps", mcfg.get("norm_eps", 1e-6)))
@@ -120,9 +128,13 @@ def export_looped_engine(source: str, output_path: Path) -> dict[str, Any]:
     lora_rank = int(loop_adapters["rank"]) if loop_adapters else 0
     lora_alpha = float(loop_adapters.get("alpha", 32.0)) if loop_adapters else 32.0
     has_halting_gate = bool(
-        cfg.get("halting_gate", enh.get("halting_gate", "halting_gate.proj.weight" in state))
+        cfg.get(
+            "halting_gate", enh.get("halting_gate", "halting_gate.proj.weight" in state)
+        )
     )
-    kv_share_interval = int(cfg.get("kv_share_interval", enh.get("kv_share_interval", 1)))
+    kv_share_interval = int(
+        cfg.get("kv_share_interval", enh.get("kv_share_interval", 1))
+    )
     eos = cfg.get("eos_token_id", 2)
     if isinstance(eos, (list, tuple)):
         eos = eos[0]

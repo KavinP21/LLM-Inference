@@ -33,7 +33,9 @@ def test_api_key_hardening_permissions_and_prefix(tmp_path: Path) -> None:
     assert store.check(created["key"]) is None
 
 
-def test_v1_rejects_dns_rebinding_cross_origin_and_replayed_bootstrap(tmp_path: Path) -> None:
+def test_v1_rejects_dns_rebinding_cross_origin_and_replayed_bootstrap(
+    tmp_path: Path,
+) -> None:
     async def check() -> None:
         service = AppService(tmp_path, tmp_path / ".instinct", demo=True)
         key = service.api_keys.create("cli")["key"]
@@ -42,7 +44,9 @@ def test_v1_rejects_dns_rebinding_cross_origin_and_replayed_bootstrap(tmp_path: 
         thread.start()
 
         def call(method: str, path: str, body: str | None = None, headers=None):
-            conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            conn = http.client.HTTPConnection(
+                "127.0.0.1", server.server_port, timeout=5
+            )
             conn.request(method, path, body=body, headers=headers or {})
             resp = conn.getresponse()
             data = resp.read()

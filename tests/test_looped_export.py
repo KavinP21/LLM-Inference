@@ -194,11 +194,14 @@ def test_recurrent_depth_mlx_engine_prefill_and_decode(tmp_path: Path) -> None:
 
     # Both the HF safetensors directory and exported v4 .engine must run and agree.
     prompt = [1, 5, 12, 3, 9]
-    with MlxEngine(src_dir, max_num_sequences=2, max_model_length=64, kv_cache_bytes=8 << 20) as dir_eng:
+    with MlxEngine(
+        src_dir, max_num_sequences=2, max_model_length=64, kv_cache_bytes=8 << 20
+    ) as dir_eng:
         out_dir = dir_eng.generate(prompt, max_new_tokens=6, eos_token_ids=[2])
-    with MlxEngine(engine_path, max_num_sequences=2, max_model_length=64, kv_cache_bytes=8 << 20) as bin_eng:
+    with MlxEngine(
+        engine_path, max_num_sequences=2, max_model_length=64, kv_cache_bytes=8 << 20
+    ) as bin_eng:
         out_bin = bin_eng.generate(prompt, max_new_tokens=6, eos_token_ids=[2])
 
     assert len(out_dir) > 0
     assert out_dir == out_bin
-

@@ -37,6 +37,7 @@ def _yarn_tables(
     inv = 1.0 / (base ** (np.arange(0, dim, 2, dtype=np.float64) / dim))
     mag = 1.0
     if factor > 1.0:
+
         def correction(rotations: float) -> float:
             return (
                 dim
@@ -48,7 +49,9 @@ def _yarn_tables(
         high = min(math.ceil(correction(1.0)), dim - 1)
         if low == high:
             high += 0.001
-        ramp = np.clip((np.arange(dim // 2, dtype=np.float64) - low) / (high - low), 0.0, 1.0)
+        ramp = np.clip(
+            (np.arange(dim // 2, dtype=np.float64) - low) / (high - low), 0.0, 1.0
+        )
         inv = inv * (1.0 - ramp) + (inv / factor) * ramp
         mag = 1.0 + 0.1 * math.log(factor)
     angles = np.outer(np.arange(max_length, dtype=np.float64), inv)
@@ -72,7 +75,9 @@ def _apply_interleaved_rope(mx: Any, x: Any, cos: Any, sin: Any) -> Any:
 
 
 class RecurrentDepthModel:
-    def __init__(self, path: str | Path, *, recurrence_depth: int | None = None) -> None:
+    def __init__(
+        self, path: str | Path, *, recurrence_depth: int | None = None
+    ) -> None:
         self.mx = mx = mlx()
         self.file: ModelFile | None = None
         location = Path(path)
@@ -107,7 +112,9 @@ class RecurrentDepthModel:
             self.lora_alpha = float(loop_cfg.get("alpha", 32.0))
             eos = cfg.get("eos_token_id", 2)
             self.eos_token_ids = (
-                tuple(int(e) for e in eos) if isinstance(eos, (list, tuple)) else (int(eos),)
+                tuple(int(e) for e in eos)
+                if isinstance(eos, (list, tuple))
+                else (int(eos),)
             )
             raw = mx.load(str(location / "model.safetensors"))
             tensors: dict[str, Any] = {}
@@ -129,7 +136,9 @@ class RecurrentDepthModel:
             c = self.file.config
             if c.model_type != "recurrent_depth":
                 self.file.close()
-                raise ValueError(f"expected recurrent_depth model, got {c.model_type!r}")
+                raise ValueError(
+                    f"expected recurrent_depth model, got {c.model_type!r}"
+                )
             self.vocab_size = c.vocab_size
             self.hidden_size = c.hidden_size
             self.intermediate_size = c.intermediate_size
@@ -179,9 +188,9 @@ class RecurrentDepthModel:
             for i in range(self.core_layers):
                 b_key = f"loop_adapters.block_loras.{loop}.{i}.qkv_lora.B"
                 if b_key in tensors:
-                    tensors[f"loop_adapters.block_loras.{loop}.{i}.qkv_lora.B_q"] = tensors[
-                        b_key
-                    ][:q_width]
+                    tensors[f"loop_adapters.block_loras.{loop}.{i}.qkv_lora.B_q"] = (
+                        tensors[b_key][:q_width]
+                    )
         mx.eval(self._emb_scale_arr, *tensors.values())
         self.weights = Weights(mx, tensors, {})
 
@@ -234,12 +243,19 @@ class RecurrentDepthModel:
         self._rope_ext = (mx.array(cos_ext), mx.array(sin_ext))
         mx.eval(self._init_state_table, *self._rope_base, *self._rope_ext)
 
-        kv_groups = (self.recurrence_depth + self.kv_share_interval - 1) // self.kv_share_interval
+        kv_groups = (
+            self.recurrence_depth + self.kv_share_interval - 1
+        ) // self.kv_share_interval
         self.total_kv_layers = (
             self.prelude_layers + kv_groups * self.core_layers + self.coda_layers
         )
         self.kv_groups = [
-            KVGroup("full", tuple(range(self.total_kv_layers)), self.n_kv_heads, self.head_dim)
+            KVGroup(
+                "full",
+                tuple(range(self.total_kv_layers)),
+                self.n_kv_heads,
+                self.head_dim,
+            )
         ]
 
     def _norm(self, x: Any, name: str) -> Any:
@@ -270,12 +286,20 @@ class RecurrentDepthModel:
         h = self._norm(x, prefix + "norm1.weight")
         if skip_kv_write:
             q_only_key = prefix + "attention.q_only.weight"
-            q_w = w[q_only_key] if q_only_key in w else w[prefix + "attention.qkv.weight"][:q_width]
+            q_w = (
+                w[q_only_key]
+                if q_only_key in w
+                else w[prefix + "attention.qkv.weight"][:q_width]
+            )
             q_proj = h @ q_w.T
             if lora_prefix is not None:
                 a_out = h @ w[lora_prefix + "qkv_lora.A"].T
                 bq_key = lora_prefix + "qkv_lora.B_q"
-                bq_w = w[bq_key] if bq_key in w else w[lora_prefix + "qkv_lora.B"][:q_width]
+                bq_w = (
+                    w[bq_key]
+                    if bq_key in w
+                    else w[lora_prefix + "qkv_lora.B"][:q_width]
+                )
                 q_proj = q_proj + (a_out @ bq_w.T) * self.lora_scale
             q = q_proj.reshape(n, self.n_heads, d)
             if self.qk_bias:
@@ -314,11 +338,7 @@ class RecurrentDepthModel:
     def forward(self, batch: Any) -> Any:
         mx, w = self.mx, self.weights
         pos = batch.positions
-        max_pos = (
-            batch.start + batch.count
-            if batch.prefill
-            else int(batch.longest)
-        )
+        max_pos = batch.start + batch.count if batch.prefill else int(batch.longest)
         cos_table, sin_table = (
             self._rope_base
             if max_pos <= self.original_max_position_embeddings
@@ -341,9 +361,7 @@ class RecurrentDepthModel:
 
         for r in range(self.recurrence_depth):
             nxt = state @ w["adapter.weight_s"].T + q_const
-            loop_idx = (
-                min(r, self.lora_max_loops - 1) if self.lora_rank > 0 else -1
-            )
+            loop_idx = min(r, self.lora_max_loops - 1) if self.lora_rank > 0 else -1
             if loop_idx >= 0:
                 lp = f"loop_adapters.adapter_loras.{loop_idx}."
                 a_out = state @ w[lp + "A_s"].T + h @ w[lp + "A_h"].T
