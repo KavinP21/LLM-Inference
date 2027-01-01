@@ -356,16 +356,16 @@ void LoopedModel::run_sandwich_block(const std::string& prefix, __nv_bfloat16* x
   }
 }
 
-void LoopedModel::enqueue_decode_body(int batch) {
+void LoopedModel::enqueue_decode_body(int batch, std::uint32_t depth, bool same_sequence) {
   const auto& c = config();
   const auto stream = context_.stream();
   const auto d = static_cast<std::int64_t>(c.hidden_size);
-  const auto depth = options_.recurrence_depth;
   const auto interval = (options_.share_kv_across_loops && c.kv_share_interval > 1U)
                             ? c.kv_share_interval
                             : 1U;
-  const auto kv_groups = (depth + interval - 1U) / interval;
-  const auto coda_kv_offset = static_cast<int>(c.prelude_layers + kv_groups * c.core_layers);
+  // Always place Coda in its fixed allocated KV slots (after all target-depth core groups)
+  // so shallow draft passes (depth < options_.recurrence_depth) never collide with core KV.
+  const auto coda_kv_offset = static_cast<int>(total_kv_layers_ - c.coda_layers);
 
   // 1. Scaled embeddings + Prelude.
   launch_scaled_embedding_bf16(device_tokens_, weight("embedding.weight"), embedded_, batch,
@@ -384,7 +384,7 @@ void LoopedModel::enqueue_decode_body(int batch) {
                                   cudaMemcpyDeviceToDevice, stream));
   } else {
     launch_init_state_bf16(cur_state, device_positions_, batch, static_cast<int>(d),
-                           options_.state_seed, false, stream);
+                           options_.state_seed, false, stream, same_sequence);
   }
 
   // 3. Split-adapter constant term Q = H * W_h^T computed once before the recurrent loop.
@@ -396,7 +396,8 @@ void LoopedModel::enqueue_decode_body(int batch) {
   const auto lora_r = static_cast<std::int64_t>(c.lora_rank);
   const float lora_scale =
       c.lora_rank > 0U ? (c.lora_alpha / static_cast<float>(c.lora_rank)) : 0.0F;
-  const bool check_halt = options_.halt_threshold > 0.0F && c.has_halting_gate;
+  const bool check_halt =
+      (depth == options_.recurrence_depth) && options_.halt_threshold > 0.0F && c.has_halting_gate;
   for (std::uint32_t r = 0; r < depth; ++r) {
     if (options_.split_adapter) {
       context_.linear_bf16(cur_state, weight("adapter.weight_s"), nullptr, nxt_state, batch, d, d,
@@ -462,8 +463,17 @@ void LoopedModel::enqueue_decode_body(int batch) {
 std::vector<std::int32_t> LoopedModel::forward(
     std::span<const std::int32_t> tokens, std::span<const std::int32_t> positions,
     std::span<const std::int32_t> context_lengths, std::span<const std::int32_t> block_tables) {
+  return forward_at_depth(tokens, positions, context_lengths, block_tables,
+                          options_.recurrence_depth, false);
+}
+
+std::vector<std::int32_t> LoopedModel::forward_at_depth(
+    std::span<const std::int32_t> tokens, std::span<const std::int32_t> positions,
+    std::span<const std::int32_t> context_lengths, std::span<const std::int32_t> block_tables,
+    std::uint32_t depth, bool same_sequence) {
   const auto batch = static_cast<int>(tokens.size());
   check(batch > 0 && batch <= static_cast<int>(max_batch_), "invalid LoopedModel forward batch");
+  check(depth >= 1U && depth <= options_.recurrence_depth, "invalid recurrence depth");
   check(positions.size() == tokens.size() && context_lengths.size() == tokens.size(),
         "token metadata batch mismatch");
   check(block_tables.size() == tokens.size() * max_blocks_per_sequence_, "block table mismatch");
@@ -478,20 +488,21 @@ std::vector<std::int32_t> LoopedModel::forward(
   INSTINCT_CUDA(cudaMemcpyAsync(device_tables_, block_tables.data(), block_tables.size_bytes(),
                                 cudaMemcpyHostToDevice, stream));
 
-  const bool can_graph = options_.use_cuda_graphs && options_.halt_threshold <= 0.0F &&
+  const bool can_graph = options_.use_cuda_graphs &&
+                         !(depth == options_.recurrence_depth && options_.halt_threshold > 0.0F) &&
                          !has_debug_init_state_;
   if (can_graph) {
-    const GraphKey key{batch, options_.recurrence_depth};
+    const GraphKey key{batch, depth, same_sequence};
     auto it = decode_graphs_.find(key);
     if (it == decode_graphs_.end()) {
       // Warmup once eagerly so cuBLASLt caches every LinearPlan before stream capture.
-      enqueue_decode_body(batch);
+      enqueue_decode_body(batch, depth, same_sequence);
       context_.synchronize();
 
       // Re-capture on the next clean stream pass (with pointer swaps restored identically).
       cudaGraph_t graph{};
       INSTINCT_CUDA(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
-      enqueue_decode_body(batch);
+      enqueue_decode_body(batch, depth, same_sequence);
       INSTINCT_CUDA(cudaStreamEndCapture(stream, &graph));
       cudaGraphExec_t exec{};
 #if CUDART_VERSION >= 12000
@@ -508,7 +519,7 @@ std::vector<std::int32_t> LoopedModel::forward(
     }
   } else {
     const NvtxRange eager_range("looped.eager_decode", 0xff4c78a8U);
-    enqueue_decode_body(batch);
+    enqueue_decode_body(batch, depth, same_sequence);
   }
 
   std::vector<std::int32_t> output(tokens.size());
@@ -531,8 +542,7 @@ std::int32_t LoopedModel::prefill(std::span<const std::int32_t> tokens,
   const auto interval = (options_.share_kv_across_loops && c.kv_share_interval > 1U)
                             ? c.kv_share_interval
                             : 1U;
-  const auto kv_groups = (depth + interval - 1U) / interval;
-  const auto coda_kv_offset = static_cast<int>(c.prelude_layers + kv_groups * c.core_layers);
+  const auto coda_kv_offset = static_cast<int>(total_kv_layers_ - c.coda_layers);
 
   INSTINCT_CUDA(cudaMemcpyAsync(device_tokens_, tokens.data(), tokens.size_bytes(),
                                 cudaMemcpyHostToDevice, stream));

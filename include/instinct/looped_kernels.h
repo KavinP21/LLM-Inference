@@ -14,9 +14,11 @@ void launch_scaled_embedding_bf16(const std::int32_t* tokens, const __nv_bfloat1
 
 // Deterministic Philox-4x32-10 truncated-normal N(0, sqrt(2/5)) clipped to [-3*std, 3*std]
 // indexed by (batch_index, positions[batch_index], dim) so prefill and decode match identically.
+// Set same_sequence=true for multi-token speculative verification of sequence 0.
 void launch_init_state_bf16(__nv_bfloat16* state, const std::int32_t* positions,
                             int rows, int hidden_size, std::uint64_t seed,
-                            bool sequential_positions, cudaStream_t stream);
+                            bool sequential_positions, cudaStream_t stream,
+                            bool same_sequence = false);
 
 // Vectorized BF16 RMSNorm (FP32 accumulation): out = rmsnorm(in) * weight.
 void launch_rmsnorm_bf16(const __nv_bfloat16* input, const __nv_bfloat16* weight,

@@ -97,7 +97,7 @@ __global__ void scaled_embedding_bf16_kernel(const std::int32_t* tokens,
 
 __global__ void init_state_bf16_kernel(__nv_bfloat16* state, const std::int32_t* positions,
                                        int rows, int hidden_size, std::uint64_t seed,
-                                       bool sequential_positions) {
+                                       bool sequential_positions, bool same_sequence) {
   const auto idx = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   const auto total = static_cast<std::int64_t>(rows) * hidden_size;
   if (idx >= total) return;
@@ -106,7 +106,8 @@ __global__ void init_state_bf16_kernel(__nv_bfloat16* state, const std::int32_t*
   const std::uint32_t pos =
       sequential_positions ? static_cast<std::uint32_t>(row)
                            : static_cast<std::uint32_t>(positions[row]);
-  const std::uint32_t seq_id = sequential_positions ? 0U : static_cast<std::uint32_t>(row);
+  const std::uint32_t seq_id =
+      (sequential_positions || same_sequence) ? 0U : static_cast<std::uint32_t>(row);
   // Exact N(0, sqrt(2/5)) truncated to [-3*std, 3*std].
   constexpr float kStd = 0.6324555320336759F;     // sqrt(2/5)
   constexpr float kLower = 0.00134989803163009F;  // 0.5 * (1 + erf(-3 / sqrt(2)))
@@ -865,11 +866,11 @@ void launch_scaled_embedding_bf16(const std::int32_t* tokens, const __nv_bfloat1
 
 void launch_init_state_bf16(__nv_bfloat16* state, const std::int32_t* positions, int rows,
                             int hidden_size, std::uint64_t seed, bool sequential_positions,
-                            cudaStream_t stream) {
+                            cudaStream_t stream, bool same_sequence) {
   const auto total = static_cast<std::int64_t>(rows) * hidden_size;
   const int blocks = static_cast<int>((total + kThreads - 1) / kThreads);
   init_state_bf16_kernel<<<blocks, kThreads, 0, stream>>>(state, positions, rows, hidden_size, seed,
-                                                          sequential_positions);
+                                                          sequential_positions, same_sequence);
   check_launch();
 }
 

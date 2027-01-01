@@ -3,6 +3,8 @@
 #include "instinct/error.h"
 #include "instinct/nvtx.h"
 
+#include <algorithm>
+#include <chrono>
 #include <limits>
 
 namespace instinct {
@@ -17,6 +19,7 @@ LoopedEngine::LoopedEngine(const std::filesystem::path& model_path,
              options.int8_kv_cache ? 1U : 2U),
       scheduler_(max_num_sequences, max_model_length, cache_),
       model_(file_, max_num_sequences, max_model_length, cache_.stats().total_blocks, 16U, options),
+      max_num_sequences_(max_num_sequences),
       max_model_length_(max_model_length),
       max_blocks_per_sequence_((max_model_length + cache_.block_tokens() - 1U) /
                                cache_.block_tokens()) {
@@ -111,6 +114,172 @@ std::vector<std::int32_t> LoopedEngine::generate(std::span<const std::int32_t> i
   } catch (...) {
     scheduler_.cancel(id);
     scheduler_.forget(id);
+    throw;
+  }
+}
+
+SpeculativeResult LoopedEngine::generate_speculative(
+    std::span<const std::int32_t> input_ids, std::uint32_t max_new_tokens,
+    std::span<const std::int32_t> eos_token_ids, std::uint32_t draft_depth,
+    std::uint32_t draft_tokens) {
+  const auto scheduler_stats = scheduler_.stats();
+  check(scheduler_stats.waiting == 0 && scheduler_stats.running == 0,
+        "self-speculative decode requires an idle engine");
+  const auto target_depth = model_.options().recurrence_depth;
+  check(!input_ids.empty() && max_new_tokens > 0U, "invalid prompt or max_new_tokens");
+  check(draft_depth >= 1U && draft_depth < target_depth,
+        "draft_depth must be in [1, recurrence_depth - 1]");
+  check(draft_tokens >= 1U && draft_tokens + 1U <= max_num_sequences_,
+        "max_num_sequences must be >= draft_tokens + 1 for speculative verify batch");
+  check(input_ids.size() + max_new_tokens <= max_model_length_,
+        "prompt + max_new_tokens exceeds max_model_length");
+
+  const auto is_eos = [&](std::int32_t tok) {
+    return std::find(eos_token_ids.begin(), eos_token_ids.end(), tok) != eos_token_ids.end();
+  };
+
+  const std::uint32_t needed_tokens = std::min<std::uint32_t>(
+      max_model_length_,
+      static_cast<std::uint32_t>(input_ids.size()) + max_new_tokens + draft_tokens + 1U);
+  constexpr auto spec_id = std::numeric_limits<RequestId>::max() - 1U;
+  check(cache_.reserve(spec_id, needed_tokens), "insufficient KV cache for speculative decode");
+
+  SpeculativeResult res;
+  res.tokens.reserve(max_new_tokens);
+  try {
+    check(cache_.ensure_tokens(spec_id, needed_tokens),
+          "speculative KV block allocation failed");
+
+    std::vector<std::int32_t> single_table;
+    single_table.reserve(max_blocks_per_sequence_);
+    append_padded_table(spec_id, single_table);
+
+    std::vector<std::int32_t> verify_tables;
+    verify_tables.reserve(static_cast<std::size_t>(draft_tokens + 1U) * max_blocks_per_sequence_);
+    for (std::uint32_t i = 0; i <= draft_tokens; ++i) {
+      verify_tables.insert(verify_tables.end(), single_table.begin(), single_table.end());
+    }
+
+    const auto t_pre0 = std::chrono::steady_clock::now();
+    const auto first_tok = model_.prefill(input_ids, single_table);
+    const auto t_pre1 = std::chrono::steady_clock::now();
+    res.prefill_ms = std::chrono::duration<double, std::milli>(t_pre1 - t_pre0).count();
+    res.tokens.push_back(first_tok);
+    if (is_eos(first_tok) || res.tokens.size() >= max_new_tokens) {
+      cache_.release(spec_id);
+      return res;
+    }
+
+    std::uint32_t pos_cur = static_cast<std::uint32_t>(input_ids.size());
+    std::int32_t t_cur = first_tok;
+
+    std::vector<std::int32_t> draft_toks(draft_tokens);
+    std::vector<std::int32_t> verify_toks(draft_tokens + 1U);
+    std::vector<std::int32_t> verify_pos(draft_tokens + 1U);
+    std::vector<std::int32_t> verify_len(draft_tokens + 1U);
+    std::int32_t one_tok[1]{};
+    std::int32_t one_pos[1]{};
+    std::int32_t one_len[1]{};
+
+    const auto t_dec0 = std::chrono::steady_clock::now();
+    bool done = false;
+    while (!done && res.tokens.size() < max_new_tokens && pos_cur < max_model_length_) {
+      const auto remaining = static_cast<std::uint32_t>(max_new_tokens - res.tokens.size());
+      const auto max_k_ctx =
+          (pos_cur + 1U < max_model_length_) ? (max_model_length_ - 1U - pos_cur) : 0U;
+
+      if (remaining == 1U || max_k_ctx == 0U) {
+        one_tok[0] = t_cur;
+        one_pos[0] = static_cast<std::int32_t>(pos_cur);
+        one_len[0] = static_cast<std::int32_t>(pos_cur + 1U);
+        const auto out =
+            model_.forward_at_depth(one_tok, one_pos, one_len, single_table, target_depth, true);
+        ++res.verify_steps;
+        res.tokens.push_back(out[0]);
+        if (is_eos(out[0]) || res.tokens.size() >= max_new_tokens) {
+          done = true;
+        } else {
+          ++pos_cur;
+          t_cur = out[0];
+        }
+        continue;
+      }
+
+      const std::uint32_t k = std::min<std::uint32_t>(draft_tokens, max_k_ctx);
+      std::int32_t d_in = t_cur;
+      for (std::uint32_t j = 0; j < k; ++j) {
+        one_tok[0] = d_in;
+        one_pos[0] = static_cast<std::int32_t>(pos_cur + j);
+        one_len[0] = static_cast<std::int32_t>(pos_cur + j + 1U);
+        const auto d_out =
+            model_.forward_at_depth(one_tok, one_pos, one_len, single_table, draft_depth, true);
+        ++res.draft_steps;
+        draft_toks[j] = d_out[0];
+        d_in = d_out[0];
+      }
+
+      verify_toks[0] = t_cur;
+      verify_pos[0] = static_cast<std::int32_t>(pos_cur);
+      verify_len[0] = static_cast<std::int32_t>(pos_cur + 1U);
+      for (std::uint32_t j = 0; j < k; ++j) {
+        verify_toks[j + 1U] = draft_toks[j];
+        verify_pos[j + 1U] = static_cast<std::int32_t>(pos_cur + j + 1U);
+        verify_len[j + 1U] = static_cast<std::int32_t>(pos_cur + j + 2U);
+      }
+
+      const auto m = k + 1U;
+      const auto verified = model_.forward_at_depth(
+          std::span<const std::int32_t>(verify_toks.data(), m),
+          std::span<const std::int32_t>(verify_pos.data(), m),
+          std::span<const std::int32_t>(verify_len.data(), m),
+          std::span<const std::int32_t>(verify_tables.data(),
+                                        static_cast<std::size_t>(m) * max_blocks_per_sequence_),
+          target_depth, true);
+      ++res.verify_steps;
+
+      bool all_accepted = true;
+      std::uint32_t advance = 0;
+      std::int32_t next_tok = 0;
+      for (std::uint32_t j = 0; j < k; ++j) {
+        const auto v = verified[j];
+        res.tokens.push_back(v);
+        ++res.total_draft_tokens;
+        const bool matched = (v == draft_toks[j]);
+        if (matched) ++res.accepted_draft_tokens;
+        if (is_eos(v) || res.tokens.size() >= max_new_tokens) {
+          done = true;
+          all_accepted = false;
+          break;
+        }
+        if (!matched) {
+          advance = j + 1U;
+          next_tok = v;
+          all_accepted = false;
+          break;
+        }
+      }
+      if (!done) {
+        if (all_accepted) {
+          const auto bonus = verified[k];
+          res.tokens.push_back(bonus);
+          if (is_eos(bonus) || res.tokens.size() >= max_new_tokens) {
+            done = true;
+          } else {
+            pos_cur += k + 1U;
+            t_cur = bonus;
+          }
+        } else {
+          pos_cur += advance;
+          t_cur = next_tok;
+        }
+      }
+    }
+    const auto t_dec1 = std::chrono::steady_clock::now();
+    res.decode_ms = std::chrono::duration<double, std::milli>(t_dec1 - t_dec0).count();
+    cache_.release(spec_id);
+    return res;
+  } catch (...) {
+    cache_.release(spec_id);
     throw;
   }
 }

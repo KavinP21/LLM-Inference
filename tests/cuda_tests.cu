@@ -402,6 +402,35 @@ void test_looped_bf16_kernels_and_splitk() {
                  "INT8 split-K 4:1 GQA matches BF16 baseline");
   }
 
+  // 4. Multi-token speculative verification init_state (same_sequence=true) matches B=1 decode s_0.
+  constexpr int spec_rows = 5, spec_dim = 64;
+  const std::vector<std::int32_t> spec_positions = {17, 18, 19, 20, 21};
+  auto* d_spec_pos = upload(spec_positions);
+  __nv_bfloat16* d_spec_state{};
+  __nv_bfloat16* d_single_state{};
+  INSTINCT_CUDA(cudaMalloc(&d_spec_state, spec_rows * spec_dim * sizeof(__nv_bfloat16)));
+  INSTINCT_CUDA(cudaMalloc(&d_single_state, spec_dim * sizeof(__nv_bfloat16)));
+  instinct::launch_init_state_bf16(d_spec_state, d_spec_pos, spec_rows, spec_dim, 42ULL, false,
+                                   nullptr, true);
+  std::vector<__nv_bfloat16> h_spec(spec_rows * spec_dim);
+  INSTINCT_CUDA(cudaMemcpy(h_spec.data(), d_spec_state, h_spec.size() * sizeof(__nv_bfloat16),
+                           cudaMemcpyDeviceToHost));
+  for (int r = 0; r < spec_rows; ++r) {
+    instinct::launch_init_state_bf16(d_single_state, d_spec_pos + r, 1, spec_dim, 42ULL, false,
+                                     nullptr, false);
+    std::vector<__nv_bfloat16> h_single(spec_dim);
+    INSTINCT_CUDA(cudaMemcpy(h_single.data(), d_single_state,
+                             h_single.size() * sizeof(__nv_bfloat16), cudaMemcpyDeviceToHost));
+    for (int d = 0; d < spec_dim; ++d) {
+      expect_close(__bfloat162float(h_spec[static_cast<std::size_t>(r * spec_dim + d)]),
+                   __bfloat162float(h_single[static_cast<std::size_t>(d)]), 0.0F,
+                   "speculative same_sequence s_0 matches single-token decode");
+    }
+  }
+  cudaFree(d_single_state);
+  cudaFree(d_spec_state);
+  cudaFree(d_spec_pos);
+
   cudaFree(d_p_l);
   cudaFree(d_p_m);
   cudaFree(d_p_out);

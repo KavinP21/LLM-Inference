@@ -44,6 +44,15 @@ class LoopedModel {
       std::span<const std::int32_t> context_lengths,
       std::span<const std::int32_t> block_tables);
 
+  // Decode or multi-token speculative verify pass at an explicit recurrence depth (1..options.recurrence_depth).
+  // When same_sequence=true, all rows use seq_id=0 for deterministic s_0 so K+1 verification
+  // matches single-token B=1 decode bit-for-bit.
+  [[nodiscard]] std::vector<std::int32_t> forward_at_depth(
+      std::span<const std::int32_t> tokens, std::span<const std::int32_t> positions,
+      std::span<const std::int32_t> context_lengths,
+      std::span<const std::int32_t> block_tables, std::uint32_t depth,
+      bool same_sequence = false);
+
   [[nodiscard]] std::int32_t prefill(std::span<const std::int32_t> tokens,
                                      std::span<const std::int32_t> block_table);
 
@@ -63,11 +72,14 @@ class LoopedModel {
   struct GraphKey {
     int batch{};
     std::uint32_t depth{};
+    bool same_sequence{};
     bool operator==(const GraphKey&) const = default;
   };
   struct GraphKeyHash {
     std::size_t operator()(const GraphKey& k) const noexcept {
-      return (static_cast<std::size_t>(k.batch) << 16U) ^ k.depth;
+      return (static_cast<std::size_t>(k.batch) << 17U) ^
+             (static_cast<std::size_t>(k.depth) << 1U) ^
+             static_cast<std::size_t>(k.same_sequence ? 1U : 0U);
     }
   };
 
@@ -76,7 +88,7 @@ class LoopedModel {
   void build_yarn_rope_tables();
   void run_sandwich_block(const std::string& prefix, __nv_bfloat16* x, int rows, int kv_layer,
                           bool is_prefill, bool skip_kv_write, int loop_idx, int core_block_idx);
-  void enqueue_decode_body(int batch);
+  void enqueue_decode_body(int batch, std::uint32_t depth, bool same_sequence);
 
   LoopedRuntimeOptions options_{};
   std::uint32_t max_batch_{};

@@ -90,6 +90,15 @@ PYBIND11_MODULE(_instinct, module) {
       .def("prefill_logits", prefill_logits, py::arg("input_ids"))
       .def("debug_prefill_logits", prefill_logits, py::arg("input_ids"));
 
+  py::class_<instinct::SpeculativeResult>(module, "SpeculativeResult")
+      .def_readonly("tokens", &instinct::SpeculativeResult::tokens)
+      .def_readonly("accepted_draft_tokens", &instinct::SpeculativeResult::accepted_draft_tokens)
+      .def_readonly("total_draft_tokens", &instinct::SpeculativeResult::total_draft_tokens)
+      .def_readonly("draft_steps", &instinct::SpeculativeResult::draft_steps)
+      .def_readonly("verify_steps", &instinct::SpeculativeResult::verify_steps)
+      .def_readonly("prefill_ms", &instinct::SpeculativeResult::prefill_ms)
+      .def_readonly("decode_ms", &instinct::SpeculativeResult::decode_ms);
+
   py::class_<instinct::LoopedRuntimeOptions>(module, "LoopedRuntimeOptions")
       .def(py::init<>())
       .def_readwrite("recurrence_depth", &instinct::LoopedRuntimeOptions::recurrence_depth)
@@ -161,6 +170,15 @@ PYBIND11_MODULE(_instinct, module) {
              return engine.generate(tokens, maximum, eos);
            },
            py::arg("input_ids"), py::arg("max_new_tokens"), py::arg("eos_token_ids"))
+      .def("generate_speculative",
+           [](instinct::LoopedEngine& engine, const std::vector<std::int32_t>& tokens,
+              std::uint32_t maximum, const std::vector<std::int32_t>& eos,
+              std::uint32_t draft_depth, std::uint32_t draft_tokens) {
+             py::gil_scoped_release release;
+             return engine.generate_speculative(tokens, maximum, eos, draft_depth, draft_tokens);
+           },
+           py::arg("input_ids"), py::arg("max_new_tokens"), py::arg("eos_token_ids"),
+           py::arg("draft_depth") = 2, py::arg("draft_tokens") = 4)
       .def("debug_prefill_logits", looped_prefill_logits, py::arg("input_ids"),
            py::arg("init_state") = std::vector<float>{})
       .def("estimated_decode_bytes_read", &instinct::LoopedEngine::estimated_decode_bytes_read,

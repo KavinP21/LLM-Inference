@@ -12,6 +12,16 @@
 
 namespace instinct {
 
+struct SpeculativeResult {
+  std::vector<std::int32_t> tokens;
+  std::uint32_t accepted_draft_tokens{};
+  std::uint32_t total_draft_tokens{};
+  std::uint32_t draft_steps{};
+  std::uint32_t verify_steps{};
+  double prefill_ms{};
+  double decode_ms{};
+};
+
 class LoopedEngine {
  public:
   LoopedEngine(const std::filesystem::path& model_path, std::uint32_t max_num_sequences = 16,
@@ -30,6 +40,13 @@ class LoopedEngine {
       std::span<const std::int32_t> input_ids, std::uint32_t max_new_tokens,
       std::span<const std::int32_t> eos_token_ids);
 
+  // Self-speculative looped decoding: draft K tokens at shallow recurrence (draft_depth)
+  // using the exact same weights, then verify all K+1 tokens in one batched target-depth pass.
+  [[nodiscard]] SpeculativeResult generate_speculative(
+      std::span<const std::int32_t> input_ids, std::uint32_t max_new_tokens,
+      std::span<const std::int32_t> eos_token_ids, std::uint32_t draft_depth = 2,
+      std::uint32_t draft_tokens = 4);
+
   [[nodiscard]] std::vector<float> debug_prefill_logits(
       std::span<const std::int32_t> input_ids,
       std::span<const float> init_state = {});
@@ -47,6 +64,7 @@ class LoopedEngine {
   KVBlockPool cache_;
   Scheduler scheduler_;
   LoopedModel model_;
+  std::uint32_t max_num_sequences_{};
   std::uint32_t max_model_length_{};
   std::uint32_t max_blocks_per_sequence_{};
   std::vector<std::int32_t> token_scratch_;
