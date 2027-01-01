@@ -18,6 +18,10 @@ except ImportError:
         _cuda = None
 
 CudaEngine = _cuda.Engine if _cuda is not None else None
+CudaLoopedEngine = getattr(_cuda, "LoopedEngine", None) if _cuda is not None else None
+LoopedRuntimeOptions = (
+    getattr(_cuda, "LoopedRuntimeOptions", None) if _cuda is not None else None
+)
 CudaSequenceState = _cuda.SequenceState if _cuda is not None else None
 cuda_build_info = _cuda.build_info if _cuda is not None else None
 
@@ -37,6 +41,14 @@ def create_engine(
         # The default checkpoint is an MLX directory the CUDA engine can't read.
         if model_path is None:
             raise ValueError("the CUDA backend needs an exported .engine model path")
+        from .model_file import ModelFile
+
+        with ModelFile(model_path) as artifact:
+            model_type = artifact.config.model_type
+        if model_type == "recurrent_depth":
+            if CudaLoopedEngine is None:
+                raise RuntimeError("rebuild _instinct with LoopedEngine support")
+            return CudaLoopedEngine(model_path, **kwargs)
         return CudaEngine(model_path, **kwargs)
     if selected == "mlx":
         if not mlx_gpu_available():
@@ -61,8 +73,10 @@ else:
 
 __all__ = [
     "CudaEngine",
+    "CudaLoopedEngine",
     "DEFAULT_MODEL_PATH",
     "Engine",
+    "LoopedRuntimeOptions",
     "MlxEngine",
     "SequenceState",
     "build_info",

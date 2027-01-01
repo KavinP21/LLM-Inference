@@ -41,6 +41,9 @@ GEMMA4 = ChatFamily(
 QWEN35 = ChatFamily(
     "qwen3_5", "qwen3_coder_xml", "<think>", "</think>", "<|im_end|>", 0.7, 0.8, 20
 )
+RECURRENT_DEPTH = ChatFamily(
+    "recurrent_depth", "json", "<think>", "</think>", "<|im_end|>", 0.7, 0.9, 40
+)
 GENERIC = ChatFamily(
     "generic", "json", "<think>", "</think>", "<|im_end|>", 0.7, 0.9, 40
 )
@@ -51,6 +54,8 @@ def family_for(model_type: str) -> ChatFamily:
         return GEMMA4
     if model_type.startswith("qwen3_5"):
         return QWEN35
+    if model_type == "recurrent_depth":
+        return RECURRENT_DEPTH
     return GENERIC
 
 

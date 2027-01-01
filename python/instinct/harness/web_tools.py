@@ -129,6 +129,8 @@ def _check_public(url: str) -> None:
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in {"http", "https"} or not parts.hostname:
         raise ToolValidationError("only http and https URLs can be fetched")
+    if parts.username or parts.password:
+        raise ToolValidationError("embedded URL credentials are not allowed")
     try:
         addresses = {
             info[4][0] for info in socket.getaddrinfo(parts.hostname, parts.port or 443)
@@ -136,7 +138,16 @@ def _check_public(url: str) -> None:
     except socket.gaierror as exc:
         raise ToolValidationError(f"could not resolve {parts.hostname}") from exc
     for address in addresses:
-        if not ipaddress.ip_address(address.split("%")[0]).is_global:
+        ip = ipaddress.ip_address(address.split("%")[0])
+        if (
+            not ip.is_global
+            or ip.is_multicast
+            or ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
             raise ToolValidationError(
                 "only public addresses can be fetched; use run_command for local servers"
             )

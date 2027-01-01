@@ -21,6 +21,13 @@ class ExecutionContext {
   // Row-major D[m,n] = A[m,k] * B[n,k]^T, optionally adding FP16 bias[n].
   void linear_fp16(const void* a, const void* b, const void* bias, void* d,
                    std::int64_t m, std::int64_t n, std::int64_t k);
+
+  // Row-major BF16 GEMM (FP32 accumulate): D[m,n] = alpha * A[m,k] * B[n,k]^T + beta * C[m,n].
+  // When c_in == nullptr and beta != 0, accumulates in-place into d (C = D).
+  void linear_bf16(const void* a, const void* b, const void* bias, void* d,
+                   std::int64_t m, std::int64_t n, std::int64_t k,
+                   float alpha = 1.0F, float beta = 0.0F, const void* c_in = nullptr);
+
   void synchronize() const;
 
   [[nodiscard]] cudaStream_t stream() const { return stream_; }
@@ -33,6 +40,7 @@ class ExecutionContext {
     std::int64_t n{};
     std::int64_t k{};
     bool bias{};
+    bool is_bf16{};
     bool operator==(const LinearKey&) const = default;
   };
   struct LinearKeyHash {

@@ -16,6 +16,7 @@ import concurrent.futures
 import hmac
 import json
 import secrets
+import threading
 import time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -51,10 +52,23 @@ class AppServer(ThreadingHTTPServer):
             raise ValueError("the app's own server only binds to 127.0.0.1")
         self.service, self.loop = service, loop
         self.bootstrap_token = token or secrets.token_urlsafe(32)
+        self.bootstrap_used = False
         self.session_token = secrets.token_urlsafe(32)
+        self._auth_lock = threading.Lock()
+        self._auth_failures: list[float] = []
         super().__init__(address, AppHandler)
         self.scheme = "http"
         self.origin = f"http://127.0.0.1:{self.server_port}"
+
+    def auth_throttled(self) -> bool:
+        now = time.monotonic()
+        with self._auth_lock:
+            self._auth_failures = [t for t in self._auth_failures if now - t < 60.0]
+            return len(self._auth_failures) >= 30
+
+    def record_auth_failure(self) -> None:
+        with self._auth_lock:
+            self._auth_failures.append(time.monotonic())
 
 
 class AppHandler(BaseHTTPRequestHandler):
@@ -203,23 +217,27 @@ class AppHandler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, OSError, RecursionError) as exc:
             return self._json(400, {"error": str(exc)})
         if path == "/api/auth":
+            if self.server.auth_throttled():
+                return self._json(429, {"error": "too many failed sign-in attempts"})
             token = body.get("token")
             valid = (
-                set(body) == {"token"}
+                not self.server.bootstrap_used
+                and set(body) == {"token"}
                 and isinstance(token, str)
                 and token.isascii()
                 and hmac.compare_digest(token, self.server.bootstrap_token)
             )
             if not valid:
+                self.server.record_auth_failure()
                 return self._json(401, {"error": "invalid sign-in token"})
-            secure = ""
+            self.server.bootstrap_used = True
             return self._json(
                 200,
                 {"authenticated": True},
                 [
                     (
                         "Set-Cookie",
-                        f"instinct_session={self.server.session_token}; HttpOnly; SameSite=Strict; Path=/{secure}",
+                        f"instinct_session={self.server.session_token}; HttpOnly; SameSite=Strict; Path=/",
                     )
                 ],
             )
@@ -227,11 +245,51 @@ class AppHandler(BaseHTTPRequestHandler):
 
     def _openai(self, method, path):
         """OpenAI-compatible API: a bearer key from Settings, or the app's own
-        session. Keys aren't ambient credentials, so other origins may use them."""
+        session. Loopback Host check blocks DNS-rebinding and browser cross-origin abuse."""
+        host = self.headers.get("Host", "")
+        allowed_hosts = {
+            f"127.0.0.1:{self.server.server_port}",
+            f"localhost:{self.server.server_port}",
+        }
+        if host not in allowed_hosts:
+            return self._json(
+                403,
+                {
+                    "error": {
+                        "message": "unexpected host",
+                        "type": "invalid_request_error",
+                        "code": None,
+                    }
+                },
+            )
+        origin = self.headers.get("Origin")
+        if origin is not None and origin != self.server.origin:
+            return self._json(
+                403,
+                {
+                    "error": {
+                        "message": "cross-origin browser requests are not allowed",
+                        "type": "invalid_request_error",
+                        "code": None,
+                    }
+                },
+            )
+        if self.server.auth_throttled():
+            return self._json(
+                429,
+                {
+                    "error": {
+                        "message": "too many failed authentication attempts",
+                        "type": "rate_limit_error",
+                        "code": None,
+                    }
+                },
+            )
         service = self.server.service
         if service.api_keys.verify(self.headers.get("Authorization")) is None and not (
             self._origin_ok() and self._authenticated()
         ):
+            self.server.record_auth_failure()
             self.close_connection = True
             return self._json(
                 401,
@@ -316,6 +374,8 @@ class AppHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         try:
             while not self.server.service.closing:

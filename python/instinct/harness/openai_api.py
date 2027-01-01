@@ -165,8 +165,8 @@ def parse_request(body: Any, *, dialect: str, default_model: str) -> ChatRequest
     if not isinstance(body, dict):
         raise OpenAIError(400, "the request body must be a JSON object")
     raw = body.get("messages")
-    if not isinstance(raw, list) or not raw:
-        raise OpenAIError(400, "messages must be a non-empty list")
+    if not isinstance(raw, list) or not raw or len(raw) > 256:
+        raise OpenAIError(400, "messages must be a list of 1 to 256 items")
     if body.get("n", 1) != 1:
         raise OpenAIError(400, "only n=1 is supported")
     messages: list[ChatMessage] = []
@@ -504,8 +504,9 @@ class OpenAIEndpoint:
     """``/v1`` on the app server: model ids are its workers' names, or their
     checkpoint folder names; the default is the driver."""
 
-    def __init__(self, service: Any) -> None:
+    def __init__(self, service: Any, *, max_concurrent: int = 8) -> None:
         self.service = service
+        self._semaphore = asyncio.Semaphore(max(1, max_concurrent))
 
     def _workers(self) -> list[dict[str, Any]]:
         return [
@@ -556,14 +557,21 @@ class OpenAIEndpoint:
         requested = body.get("model") if isinstance(body, dict) else None
         worker, identity = self.resolve(requested)
         routed = {"worker": worker} if worker and hasattr(backend, "backends") else {}
-        return await chat_completion(
-            body,
-            emit,
-            backend=backend,
-            identity=identity,
-            model=worker or "",
-            routed=routed,
-        )
+        if self._semaphore.locked():
+            raise OpenAIError(
+                429,
+                "too many concurrent API requests; retry shortly",
+                "rate_limit_error",
+            )
+        async with self._semaphore:
+            return await chat_completion(
+                body,
+                emit,
+                backend=backend,
+                identity=identity,
+                model=worker or "",
+                routed=routed,
+            )
 
 
 async def chat_completion(
@@ -634,15 +642,16 @@ def serve(
         handler.send_header("Content-Type", "application/json")
         handler.send_header("Content-Length", str(len(data)))
         handler.send_header("Cache-Control", "no-store")
+        handler.send_header("X-Content-Type-Options", "nosniff")
+        handler.send_header("Referrer-Policy", "no-referrer")
         handler.end_headers()
         handler.wfile.write(data)
 
     def failure(error: BaseException) -> OpenAIError:
-        return (
-            error
-            if isinstance(error, OpenAIError)
-            else OpenAIError(500, str(error), "server_error")
-        )
+        if isinstance(error, OpenAIError):
+            return error
+        # Never expose raw internal tracebacks or filesystem paths to API clients.
+        return OpenAIError(500, "internal server error", "server_error")
 
     if not (isinstance(body, dict) and body.get("stream")):
         try:
@@ -661,6 +670,8 @@ def serve(
                 handler.send_response(200)
                 handler.send_header("Content-Type", "text/event-stream")
                 handler.send_header("Cache-Control", "no-store")
+                handler.send_header("X-Content-Type-Options", "nosniff")
+                handler.send_header("Referrer-Policy", "no-referrer")
                 handler.end_headers()
                 started = True
             handler.wfile.write(

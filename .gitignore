@@ -2,7 +2,7 @@ build/
 .cache/
 .pytest_cache/
 .ruff_cache/
-.venv/
+.venv
 dist/
 *.egg-info/
 __pycache__/

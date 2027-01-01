@@ -19,7 +19,7 @@ namespace {
 constexpr std::array<char, 8> kMagic = {'I', 'N', 'S', 'T', 'I', 'N', 'C', 'T'};
 // Files written before the project was renamed.
 constexpr std::array<char, 8> kPreviousMagic = {0x46, 0x4f, 0x52, 0x47, 0x45, 0x4c, 0x4c, 0x4d};
-constexpr std::uint32_t kVersion = 3;
+constexpr std::uint32_t kVersion = 4;
 constexpr std::size_t kFixedHeaderBytes = 96;
 
 template <typename T>
@@ -49,6 +49,7 @@ std::size_t dtype_bytes(DType dtype) {
     case DType::fp32: return 4;
     case DType::int32: return 4;
     case DType::int8: return 1;
+    case DType::bf16: return 2;
   }
   throw Error("unknown tensor dtype");
 }
@@ -85,6 +86,24 @@ void ModelConfig::validate() const {
     check(activation == ActivationType::gelu_pytorch_tanh && sliding_window > 0U &&
               sliding_window_pattern > 0U && norm_weight_offset == 1.0F,
           "unsupported Gemma 3 architecture configuration");
+  } else if (model_type == ModelType::recurrent_depth) {
+    check(activation == ActivationType::silu, "recurrent_depth requires SiLU activation");
+    check(hidden_size % num_attention_heads == 0 &&
+              head_dim() * num_attention_heads == hidden_size,
+          "recurrent_depth hidden size must match attention width");
+    check(core_layers > 0U && prelude_layers + core_layers + coda_layers == num_layers,
+          "recurrent_depth layer counts must sum to num_layers with core_layers > 0");
+    check(default_recurrence > 0U && default_recurrence <= 64U,
+          "recurrent_depth default_recurrence out of range");
+    check(original_max_position_embeddings > 0U &&
+              original_max_position_embeddings <= max_position_embeddings,
+          "recurrent_depth original_max_position_embeddings out of range");
+    check(kv_share_interval >= 1U && kv_share_interval <= 16U,
+          "recurrent_depth kv_share_interval out of range");
+    check(std::isfinite(rope_factor) && rope_factor >= 1.0F,
+          "recurrent_depth rope_factor must be finite and >= 1");
+    check(lora_rank == 0U || (lora_max_loops > 0U && std::isfinite(lora_alpha) && lora_alpha > 0.0F),
+          "recurrent_depth LoRA configuration is invalid");
   } else {
     check(model_type == ModelType::qwen2 && activation == ActivationType::silu,
           "unsupported model type or activation");
@@ -173,6 +192,22 @@ ModelFile::ModelFile(const std::filesystem::path& path) {
     config_.attn_logit_softcapping = read_scalar<float>(metadata, cursor);
     config_.final_logit_softcapping = read_scalar<float>(metadata, cursor);
     config_.norm_weight_offset = read_scalar<float>(metadata, cursor);
+    if (version >= 4U && config_.model_type == ModelType::recurrent_depth) {
+      config_.prelude_layers = read_scalar<std::uint32_t>(metadata, cursor);
+      config_.core_layers = read_scalar<std::uint32_t>(metadata, cursor);
+      config_.coda_layers = read_scalar<std::uint32_t>(metadata, cursor);
+      config_.default_recurrence = read_scalar<std::uint32_t>(metadata, cursor);
+      config_.original_max_position_embeddings = read_scalar<std::uint32_t>(metadata, cursor);
+      config_.kv_share_interval = read_scalar<std::uint32_t>(metadata, cursor);
+      config_.lora_max_loops = read_scalar<std::uint32_t>(metadata, cursor);
+      config_.lora_rank = read_scalar<std::uint32_t>(metadata, cursor);
+      config_.rope_factor = read_scalar<float>(metadata, cursor);
+      config_.lora_alpha = read_scalar<float>(metadata, cursor);
+      const auto flags = read_scalar<std::uint32_t>(metadata, cursor);
+      config_.has_halting_gate = (flags & 1U) != 0U;
+      config_.qk_bias = (flags & 2U) != 0U;
+      config_.tie_word_embeddings = (flags & 4U) != 0U;
+    }
   }
   config_.validate();
   const auto tensor_count = read_scalar<std::uint32_t>(metadata, cursor);
@@ -208,9 +243,9 @@ ModelFile::ModelFile(const std::filesystem::path& path) {
     check(by_name_.emplace(info.name, tensors_.size()).second, "duplicate tensor: " + info.name);
     tensors_.push_back(std::move(info));
   }
-  if (version == 3U) {
+  if (version == 3U || (version >= 4U && cursor < metadata.size())) {
     const auto count = read_scalar<std::uint32_t>(metadata, cursor);
-    check(count > 0 && count <= tensor_count, "invalid quantization count");
+    check((version >= 4U || count > 0) && count <= tensor_count, "invalid quantization count");
     for (std::uint32_t index = 0; index < count; ++index) {
       const auto name_size = read_scalar<std::uint16_t>(metadata, cursor);
       QuantizationSpec spec;

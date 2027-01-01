@@ -37,12 +37,20 @@ class ApiKeys:
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.path.parent, 0o700)
+        except OSError:
+            pass
         temporary = self.path.with_suffix(".tmp")
         with os.fdopen(
             os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w"
         ) as stream:
             json.dump(self._keys, stream, indent=2)
         temporary.replace(self.path)
+        try:
+            os.chmod(self.path, 0o600)
+        except OSError:
+            pass
 
     def create(self, name: str) -> dict[str, Any]:
         name = name.strip()
@@ -69,16 +77,30 @@ class ApiKeys:
         return self.check(authorization[7:].strip())
 
     def check(self, key: str) -> dict[str, Any] | None:
+        if (
+            not isinstance(key, str)
+            or not key.startswith(PREFIX)
+            or not 20 <= len(key) <= 128
+            or not key.isascii()
+        ):
+            return None
         digest = hashlib.sha256(key.encode()).hexdigest()
+        matched: dict[str, Any] | None = None
+        now = int(time.time())
         with self._lock:
+            # Scan every record in constant time to avoid leaking key count/position.
             for record in self._keys:
                 if hmac.compare_digest(record["sha256"], digest):
-                    now = int(time.time())
-                    if not record.get("last_used") or now - record["last_used"] > 60:
-                        record["last_used"] = now
-                        self._save()
-                    return self._public(record)
-        return None
+                    matched = record
+            if matched is None:
+                return None
+            expires = matched.get("expires")
+            if expires is not None and now >= expires:
+                return None
+            if not matched.get("last_used") or now - matched["last_used"] > 60:
+                matched["last_used"] = now
+                self._save()
+            return self._public(matched)
 
     def revoke(self, key_id: str) -> None:
         with self._lock:

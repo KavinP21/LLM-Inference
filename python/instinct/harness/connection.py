@@ -41,14 +41,20 @@ def parse_link(link: Any) -> tuple[str, str]:
     return f"{parsed.scheme}://{parsed.netloc}", invite
 
 
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # Never forward Bearer invite tokens across HTTP redirects.
+
+
 def health(url: str, invite: str, timeout: float = 10) -> dict[str, Any]:
     """Ask the host's main model about itself, checking the invite."""
+    opener = urllib.request.build_opener(_NoRedirects)
     request = urllib.request.Request(
         f"{url}/guest/models/driver/health",
         headers={"Authorization": f"Bearer {invite}"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with opener.open(request, timeout=timeout) as response:
             return json.loads(response.read(1 << 20))
     except urllib.error.HTTPError as exc:
         if exc.code == 401:

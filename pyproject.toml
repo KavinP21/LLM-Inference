@@ -20,6 +20,7 @@ agents = ["transformers>=5.14,<6", "safetensors>=0.8", "huggingface-hub>=1.0", "
 
 [project.scripts]
 instinct-export = "instinct.export:main"
+instinct-export-looped = "instinct.export_looped:main"
 instinct-bench = "instinct.benchmark:main"
 instinct-bench-reference = "instinct.benchmark_reference:main"
 instinct-correctness = "instinct.correctness:main"

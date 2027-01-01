@@ -60,7 +60,21 @@ SHELL_FILES = (
 )
 
 
+# Sensitive credential directories blocked from agent command reads under Seatbelt.
+SENSITIVE_READ_PATHS = (
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".kube",
+    ".netrc",
+    ".config/gh",
+    ".config/gcloud",
+    "Library/Application Support/Instinct",
+)
+
+
 def profile(workspace: Path, *, network: bool, shell_files: bool = False) -> str:
+    home = Path.home().resolve()
     writable = {
         workspace.resolve(),
         Path(tempfile.gettempdir()).resolve(),
@@ -69,7 +83,6 @@ def profile(workspace: Path, *, network: bool, shell_files: bool = False) -> str
     }
     roots = " ".join(f"(subpath {_quote(path)})" for path in sorted(writable))
     if shell_files:
-        home = Path.home().resolve()
         roots += "".join(f" (subpath {_quote(home / name)})" for name in SHELL_FILES)
         # zsh names its completion cache .zcompdump-<host>-<version>.
         escaped = str(home).replace(".", "\\.").replace('"', "")
@@ -82,6 +95,12 @@ def profile(workspace: Path, *, network: bool, shell_files: bool = False) -> str
         + ' (literal "/dev/null") (literal "/dev/zero") (literal "/dev/ptmx")'
         + ' (literal "/dev/dtracehelper") (regex #"^/dev/tty") (regex #"^/dev/fd/"))))',
     ]
+    if not shell_files:
+        blocked = [
+            f"(subpath {_quote(home / name)})" for name in SENSITIVE_READ_PATHS
+        ]
+        blocked.append(f"(subpath {_quote(workspace.resolve() / '.instinct')})")
+        rules.append("(deny file-read-data (require-any " + " ".join(blocked) + "))")
     if not network:
         rules += [
             "(deny network-outbound (remote ip))",

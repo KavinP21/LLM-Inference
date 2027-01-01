@@ -13,7 +13,7 @@
 
 namespace instinct {
 
-enum class DType : std::uint8_t { fp16 = 1, fp32 = 2, int32 = 3, int8 = 4 };
+enum class DType : std::uint8_t { fp16 = 1, fp32 = 2, int32 = 3, int8 = 4, bf16 = 5 };
 
 struct QuantizationSpec {
   std::string scale_name;

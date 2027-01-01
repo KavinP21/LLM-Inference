@@ -86,7 +86,8 @@ class PrefillBatch:
     ) -> Any:
         mx = self.mx
         group = self.cache.layer_group[layer]
-        self.cache.write(layer, self._write[group.name], k, v)
+        if k is not None and v is not None:
+            self.cache.write(layer, self._write[group.name], k, v)
         rows, first = self._read[group.name]
         keys, values = self.cache.gather(layer, rows)
         heads = int(q.shape[1])
@@ -203,7 +204,8 @@ class DecodeBatch:
         self, layer: int, q: Any, k: Any, v: Any, *, scale: float, softcap: float = 0.0
     ) -> Any:
         group = self.cache.layer_group[layer]
-        self.cache.write(layer, self._write[group.name], k, v)
+        if k is not None and v is not None:
+            self.cache.write(layer, self._write[group.name], k, v)
         if self._custom is None:
             return self._attend_dense(layer, group.name, q, scale, softcap)
         if self._custom == "cuda":

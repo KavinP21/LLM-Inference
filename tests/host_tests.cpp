@@ -180,6 +180,30 @@ void test_scheduler_fcfs_continuous_admission() {
          "continuous batch teardown releases every block");
 }
 
+void test_recurrent_config_and_int8_kv_pool() {
+  instinct::ModelConfig cfg{};
+  cfg.model_type = instinct::ModelType::recurrent_depth;
+  cfg.prelude_layers = 2;
+  cfg.core_layers = 4;
+  cfg.coda_layers = 2;
+  cfg.kv_share_interval = 2;
+  expect(cfg.kv_layer_count(4, true) == 12, "R=4 with kv_share_interval=2 uses 12 KV layers");
+  expect(cfg.kv_layer_count(6, true) == 16, "R=6 with kv_share_interval=2 uses 16 KV layers");
+  expect(cfg.kv_layer_count(8, true) == 20, "R=8 with kv_share_interval=2 uses 20 KV layers");
+  expect(cfg.kv_layer_count(8, false) == 36, "R=8 without KV sharing uses 36 KV layers");
+
+  // One INT8 block: 2 layers * K/V * 2 heads * 16 tokens * 8 dims * 1 byte = 1024 bytes.
+  instinct::KVBlockPool int8_pool(1024U * 8U, 2, 2, 8, 16, 1);
+  expect(int8_pool.bytes_per_block() == 1024U, "INT8 KV block size is half BF16/FP16");
+  expect(int8_pool.stats().total_blocks == 8U, "INT8 KV pool holds 2x as many blocks");
+  expect(int8_pool.reserve(7, 64), "reserve four INT8 blocks");
+  expect(int8_pool.ensure_tokens(7, 33), "allocate three INT8 blocks");
+  expect(int8_pool.block_table(7).size() == 3U, "33 tokens span 3 blocks");
+  int8_pool.release(7);
+  expect(int8_pool.stats().allocated_blocks == 0U && int8_pool.stats().reserved_blocks == 0U,
+         "INT8 KV pool release restores capacity");
+}
+
 void test_model_file(const char* path) {
   const instinct::ModelFile model(path);
   expect(model.config().hidden_size == 8, "model config round trip");
@@ -199,6 +223,7 @@ int main(int argc, char** argv) {
   test_scheduler_limits_and_reuse();
   test_scheduler_fcfs_continuous_admission();
   test_scheduler_forget_terminal_history();
+  test_recurrent_config_and_int8_kv_pool();
   if (argc == 2) test_model_file(argv[1]);
   if (failures == 0) std::cout << "all host tests passed\n";
   return failures == 0 ? 0 : 1;

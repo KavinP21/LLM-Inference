@@ -83,6 +83,9 @@ MODEL_NAMES = {
     "qwen3.5-4b-mlx": "Qwen3.5-4B",
     "qwen3-30b-a3b-mlx": "Qwen3-30B-A3B",
     "qwen2.5-7b-mlx": "Qwen2.5-7B",
+    "850m-looped": "850M-Looped",
+    "850m-looped.engine": "850M-Looped",
+    "850M-Looped": "850M-Looped",
 }
 
 

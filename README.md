@@ -1,29 +1,28 @@
 # Instinct
 
-Instinct runs Gemma 4 and Qwen3.5 locally on Apple silicon. It includes a Mac
-coding app and an inference engine you can use from Python.
+Instinct runs local language models (Gemma 4, Qwen3.5, and custom recurrent-depth
+transformers such as `kavin251/850M-Looped`) on Apple silicon and NVIDIA GPUs.
+It includes a macOS workspace app and an inference engine usable from Python or C++.
 
-![Instinct answering a question about a folder of scripts with a table](docs/images/app-chat.jpg)
-
-The app streams replies and tool activity. Pick a project folder and choose
-whether edits need review. You can rewind a chat and restore the files it
-changed. Long chats reuse the prompt cache when possible and summarize older
-turns as the context fills.
+The app streams replies, per-call latency/throughput telemetry, and tool activity.
+Pick a project folder and choose whether edits need review. You can rewind a chat
+and restore the files it changed. Long chats reuse the prompt cache when possible
+and summarize older turns as the context fills.
 
 [Install and use the Mac app](docs/app.md). [Share your models with anyone, anywhere](docs/guests.md), with
 their files kept on their own computer.
 
 ## The inference engine
 
-Underneath is an LLM inference engine written from scratch in Python and C++,
-with an Apple MLX/Metal backend and a CUDA backend. On Apple silicon it runs
-the app's Gemma 4 (MoE, with images) and Qwen3.5 (hybrid linear attention)
-straight from their 4-bit checkpoints, plus Qwen2 and Gemma 3 `.engine` files,
-with paged KV arenas, continuous batching and custom Metal kernels. On NVIDIA
-GPUs the same engine runs through MLX's CUDA backend with custom CUDA kernels.
-PyTorch and
-Transformers are only used to export weights, tokenize and check outputs;
-they're never in the generation loop.
+Underneath is an LLM inference engine written from scratch in Python and C++/CUDA,
+with an Apple MLX/Metal backend and a native CUDA backend. On Apple silicon it runs
+Gemma 4 (MoE, with images), Qwen3.5 (hybrid linear attention), and `850M-Looped`
+(recurrent-depth with per-loop LoRA and cross-loop KV sharing) straight from their
+checkpoints or `.engine` files, with paged KV arenas, continuous batching and custom
+Metal kernels. On NVIDIA GPUs it supports both MLX's CUDA backend and a standalone
+C++20/CUDA SM 8.6 runtime (`Qwen2` FP16 and `850M-Looped` BF16). PyTorch and
+Transformers are only used to export weights, tokenize and check outputs; they are
+never in the generation loop.
 
 ### What the engine does
 
@@ -69,7 +68,8 @@ workload and run settings.
 | Gemma 3 on MLX | 3 of 4 continuations match exactly; the 4th diverges after 25 tokens at an FP16 near-tie |
 | 256K context | Gemma 4 answers from a 262K-token prompt and releases every page afterwards; prefill takes 29 minutes |
 | NVIDIA via MLX | Custom CUDA kernels for paged decode attention and Qwen3.5's gated delta rule, with a portable fallback. They compile for Turing through Hopper and match float64 references under a CPU emulator in CI, but **haven't run on an NVIDIA GPU yet**. An 8 GB RTX 3070 Ti runs Qwen3.5; Gemma 4 needs 20 GB or more. See [NVIDIA setup](docs/nvidia.md). |
-| C++ CUDA engine | Compiles in CI. Reads only Qwen2 `.engine` files and **hasn't run on a GPU** |
+| 850M-Looped on MLX | Runs `kavin251/850M-Looped` (safetensors or v4 `.engine`) on Apple silicon with `mx.compile`-fused Sandwich RMSNorm/SwiGLU/YaRN RoPE, hoisted split-adapter, and `kv_share_interval=2` on the paged KV arena |
+| C++ CUDA engine | Compiles in CI (`nvidia/cuda:12.6.3`, SM 8.6). Supports Qwen2 FP16 (`v2`) and `kavin251/850M-Looped` recurrent-depth BF16 (`v4`: split-adapter `beta=1.0`, fused `bf16x2` Sandwich RMSNorm/SwiGLU, cross-loop KV sharing, `uint4`-coalesced FlashDecoding Split-K 4:1 GQA, INT8 paged KV, CUDA Graphs, `HaltingGate`). See [850M-Looped CUDA guide](docs/looped-850m-cuda.md). |
 
 See [docs/roadmap.md](docs/roadmap.md) for what's next.
 
@@ -157,7 +157,7 @@ an NVRTC compile of the MLX engine's CUDA kernels.
 | [python/instinct/harness/](python/instinct/harness/) | The app's server: chats, sandbox, terminal, web tools, checkpoints, UI |
 | [python/instinct/agents/](python/instinct/agents/) | Agent runtime, workspace tools and model workers |
 | [src/](src/), [include/instinct/](include/instinct/) | C++ model file reader, KV block pool, scheduler |
-| [cuda/](cuda/) | CUDA Qwen graph, kernels, cuBLASLt wrapper, memory arenas |
+| [cuda/](cuda/) | CUDA Qwen2 & `850M-Looped` recurrent-depth graphs, kernels, cuBLASLt wrapper, memory arenas |
 | [benchmarks/](benchmarks/) | Benchmark drivers, prompt sets, saved FP16 results |
 | [tests/](tests/) | Python and C++ tests |
 | [docs/](docs/) | Design notes and write-ups ([architecture](docs/architecture.md), [design notes](docs/design-notes.md)) |

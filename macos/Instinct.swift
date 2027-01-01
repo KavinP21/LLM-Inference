@@ -9,11 +9,11 @@ import Cocoa
 import CryptoKit
 import WebKit
 
-// The page's background in each appearance (--page in app.css).
+// Window background matching --page in app.css.
 let background = NSColor(name: nil) { appearance in
     appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        ? NSColor(srgbRed: 0x16 / 255, green: 0x15 / 255, blue: 0x14 / 255, alpha: 1)
-        : NSColor(srgbRed: 0xfa / 255, green: 0xf9 / 255, blue: 0xf6 / 255, alpha: 1)
+        ? NSColor(srgbRed: 0x14 / 255, green: 0x14 / 255, blue: 0x15 / 255, alpha: 1)
+        : NSColor(srgbRed: 0xfa / 255, green: 0xfa / 255, blue: 0xfa / 255, alpha: 1)
 }
 
 // MARK: - Backend process
@@ -39,10 +39,26 @@ final class Backend {
     init(root: URL) { self.root = root }
 
     var python: URL { root.appendingPathComponent(".venv/bin/python") }
-    var config: URL { root.appendingPathComponent("examples/instinct.json") }
-    var modelsReady: Bool {
-        FileManager.default.fileExists(atPath: root.appendingPathComponent("models/gemma-4-26b-a4b-mlx/config.json").path)
+    var resolvedConfig: URL? {
+        let fm = FileManager.default
+        if let custom = ProcessInfo.processInfo.environment["INSTINCT_CONFIG"], !custom.isEmpty {
+            let url = URL(fileURLWithPath: custom)
+            if fm.fileExists(atPath: url.path) { return url }
+        }
+        let gemmaWeights = root.appendingPathComponent("models/gemma-4-26b-a4b-mlx/model.safetensors.index.json")
+        let gemmaShard = root.appendingPathComponent("models/gemma-4-26b-a4b-mlx/model-00001-of-00003.safetensors")
+        let gemmaSingle = root.appendingPathComponent("models/gemma-4-26b-a4b-mlx/model.safetensors")
+        if fm.fileExists(atPath: gemmaWeights.path) &&
+           (fm.fileExists(atPath: gemmaShard.path) || fm.fileExists(atPath: gemmaSingle.path)) {
+            return root.appendingPathComponent("examples/instinct.json")
+        }
+        let loopedDir = root.appendingPathComponent("models/850m-looped/model.safetensors")
+        if fm.fileExists(atPath: loopedDir.path) {
+            return root.appendingPathComponent("examples/agents-looped.json")
+        }
+        return nil
     }
+    var modelsReady: Bool { resolvedConfig != nil }
 
     func start(workspace: URL, demo: Bool = false, state: URL? = nil) throws {
         guard FileManager.default.isExecutableFile(atPath: python.path) else {
@@ -67,8 +83,10 @@ final class Backend {
         let host = home.appendingPathComponent("host-connection.json")
         if !demo && FileManager.default.fileExists(atPath: host.path) {
             arguments += ["--host-connection", host.path]
+        } else if !demo, let cfg = resolvedConfig {
+            arguments += ["--config", cfg.path]
         } else {
-            arguments += modelsReady && !demo ? ["--config", config.path] : ["--demo"]
+            arguments += ["--demo"]
         }
         process.arguments = arguments
         var environment = ProcessInfo.processInfo.environment
@@ -115,7 +133,7 @@ final class Backend {
     func stop() {
         guard let process else { return }
         stopping = true
-        // Closing stdin asks the server to shut down cleanly; SIGTERM backs it up.
+        // Closing stdin asks the server to shut down; SIGTERM backs it up.
         try? stdin?.fileHandleForWriting.close()
         if process.isRunning { process.terminate() }
         let deadline = Date().addingTimeInterval(8)

@@ -1,0 +1,36 @@
+{
+  "workers": [
+    {
+      "type": "process",
+      "name": "850m-looped",
+      "group": "driver",
+      "model": "models/850m-looped",
+      "tokenizer": "models/850m-looped",
+      "backend": "mlx",
+      "max_model_length": 8192,
+      "kv_cache_bytes": 1073741824,
+      "request_timeout": 300,
+      "native_tool_calls": false,
+      "max_pending": 8
+    }
+  ],
+  "runtime": {
+    "driver_group": "driver",
+    "subagent_group": "driver",
+    "max_agents": 4,
+    "max_depth": 1,
+    "max_concurrent_generations": 4,
+    "max_output_tokens": 2048,
+    "max_steps_per_agent": 40,
+    "max_total_tokens": 2000000,
+    "max_context_tokens": 8192,
+    "deadline_seconds": 3600,
+    "generation_timeout_seconds": 300,
+    "tool_timeout_seconds": 120,
+    "completion_timeout_seconds": 120,
+    "max_tool_result_chars": 4000
+  },
+  "memory": {
+    "max_gb": 16
+  }
+}

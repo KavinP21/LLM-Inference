@@ -1,7 +1,9 @@
 #include "instinct/cuda_utils.h"
 #include "instinct/execution_context.h"
 #include "instinct/kernels.h"
+#include "instinct/looped_kernels.h"
 
+#include <cuda_bf16.h>
 #include <cuda_fp16.h>
 
 #include <algorithm>
@@ -261,6 +263,159 @@ void test_paged_prefill_attention() {
   cudaFree(d_output); cudaFree(d_table); cudaFree(d_query); cudaFree(d_cache);
 }
 
+void test_looped_bf16_kernels_and_splitk() {
+  // 1. BF16 linear with beta=1.0 fused accumulation (Z_t = S_t W_s^T + Q).
+  std::vector<__nv_bfloat16> s = {__float2bfloat16(1.0F), __float2bfloat16(2.0F),
+                                  __float2bfloat16(3.0F), __float2bfloat16(4.0F)};
+  std::vector<__nv_bfloat16> ws = {__float2bfloat16(1.0F), __float2bfloat16(-1.0F),
+                                   __float2bfloat16(2.0F), __float2bfloat16(0.5F)};
+  std::vector<__nv_bfloat16> q_const = {__float2bfloat16(10.0F), __float2bfloat16(-2.0F),
+                                        __float2bfloat16(0.5F), __float2bfloat16(1.5F)};
+  auto* d_s = upload(s);
+  auto* d_ws = upload(ws);
+  auto* d_q = upload(q_const);
+  __nv_bfloat16* d_z{};
+  INSTINCT_CUDA(cudaMalloc(&d_z, 4 * sizeof(__nv_bfloat16)));
+  instinct::ExecutionContext ctx(1U << 20U);
+  ctx.linear_bf16(d_s, d_ws, nullptr, d_z, 2, 2, 2, 1.0F, 1.0F, d_q);
+  ctx.synchronize();
+  std::vector<__nv_bfloat16> z(4);
+  INSTINCT_CUDA(cudaMemcpy(z.data(), d_z, 4 * sizeof(__nv_bfloat16), cudaMemcpyDeviceToHost));
+  expect_close(__bfloat162float(z[0]), 9.0F, 2e-2F, "bf16 split-adapter z[0]");
+  expect_close(__bfloat162float(z[1]), 1.0F, 2e-2F, "bf16 split-adapter z[1]");
+  expect_close(__bfloat162float(z[2]), -0.5F, 2e-2F, "bf16 split-adapter z[2]");
+  expect_close(__bfloat162float(z[3]), 9.5F, 2e-2F, "bf16 split-adapter z[3]");
+  cudaFree(d_z);
+  cudaFree(d_q);
+  cudaFree(d_ws);
+  cudaFree(d_s);
+
+  // 2. Vectorized fused Sandwich residual RMSNorm (BF16).
+  constexpr int width = 16;
+  std::vector<__nv_bfloat16> x(width), upd(width), w(width);
+  for (int i = 0; i < width; ++i) {
+    x[i] = __float2bfloat16(0.25F * static_cast<float>(i - 7));
+    upd[i] = __float2bfloat16(0.1F * static_cast<float>(i + 1));
+    w[i] = __float2bfloat16(0.75F + 0.05F * static_cast<float>(i));
+  }
+  auto* d_x = upload(x);
+  auto* d_upd = upload(upd);
+  auto* d_w = upload(w);
+  instinct::launch_sandwich_residual_rmsnorm_bf16(d_x, d_upd, d_w, 1, width, 1e-6F, nullptr);
+  std::vector<__nv_bfloat16> out_x(width);
+  INSTINCT_CUDA(cudaMemcpy(out_x.data(), d_x, width * sizeof(__nv_bfloat16), cudaMemcpyDeviceToHost));
+  float sq = 0.0F;
+  for (int i = 0; i < width; ++i) {
+    const float sum = __bfloat162float(x[i]) + __bfloat162float(upd[i]);
+    sq += sum * sum;
+  }
+  const float inv_rms = 1.0F / std::sqrt(sq / width + 1e-6F);
+  for (int i = 0; i < width; ++i) {
+    const float expected =
+        (__bfloat162float(x[i]) + __bfloat162float(upd[i])) * inv_rms * __bfloat162float(w[i]);
+    expect_close(__bfloat162float(out_x[i]), expected, 3e-2F, "sandwich residual rmsnorm bf16");
+  }
+  cudaFree(d_w);
+  cudaFree(d_upd);
+  cudaFree(d_x);
+
+  // 3. Online-softmax vs FlashDecoding Split-K 4:1 GQA decode parity (BF16 & INT8 KV).
+  constexpr int q_heads = 4, kv_heads = 1, head_dim = 64, block_tokens = 16, seq_len = 40;
+  constexpr int num_blocks = 3, num_splits = 4;
+  std::vector<__nv_bfloat16> q_vec(q_heads * head_dim);
+  for (int i = 0; i < static_cast<int>(q_vec.size()); ++i) {
+    q_vec[i] = __float2bfloat16(0.15F * std::sin(static_cast<float>(i) * 0.37F));
+  }
+  std::vector<__nv_bfloat16> kv_bf16(num_blocks * 2 * kv_heads * block_tokens * head_dim,
+                                     __float2bfloat16(0.0F));
+  std::vector<std::int8_t> kv_int8(kv_bf16.size(), 0);
+  std::vector<half> kv_scales(num_blocks * 2 * kv_heads * block_tokens, __float2half(1.0F));
+  const std::vector<std::int32_t> table = {2, 0, 1};
+  const std::vector<std::int32_t> lengths = {seq_len};
+
+  for (int tok = 0; tok < seq_len; ++tok) {
+    const int pb = table[static_cast<std::size_t>(tok / block_tokens)];
+    const int off = tok % block_tokens;
+    for (int kv = 0; kv < 2; ++kv) {
+      float amax = 0.0F;
+      std::vector<float> vals(head_dim);
+      for (int d = 0; d < head_dim; ++d) {
+        vals[static_cast<std::size_t>(d)] =
+            0.25F * std::cos(static_cast<float>(tok * 13 + d * 7 + kv * 31) * 0.19F);
+        amax = std::max(amax, std::abs(vals[static_cast<std::size_t>(d)]));
+      }
+      const float sc = std::max(amax / 127.0F, 1e-6F);
+      const std::size_t sidx =
+          static_cast<std::size_t>(((pb * 2 + kv) * kv_heads + 0) * block_tokens + off);
+      kv_scales[sidx] = __float2half(sc);
+      for (int d = 0; d < head_dim; ++d) {
+        const std::size_t eidx = sidx * head_dim + static_cast<std::size_t>(d);
+        kv_bf16[eidx] = __float2bfloat16(vals[static_cast<std::size_t>(d)]);
+        kv_int8[eidx] = static_cast<std::int8_t>(
+            std::clamp(std::rint(vals[static_cast<std::size_t>(d)] / sc), -127.0F, 127.0F));
+      }
+    }
+  }
+
+  auto* d_qvec = upload(q_vec);
+  auto* d_kv_bf16 = upload(kv_bf16);
+  auto* d_kv_int8 = upload(kv_int8);
+  auto* d_kv_scales = upload(kv_scales);
+  auto* d_table = upload(table);
+  auto* d_lengths = upload(lengths);
+  __nv_bfloat16* d_out_base{};
+  __nv_bfloat16* d_out_splitk{};
+  __nv_bfloat16* d_out_int8{};
+  float* d_p_out{};
+  float* d_p_m{};
+  float* d_p_l{};
+  INSTINCT_CUDA(cudaMalloc(&d_out_base, q_vec.size() * sizeof(__nv_bfloat16)));
+  INSTINCT_CUDA(cudaMalloc(&d_out_splitk, q_vec.size() * sizeof(__nv_bfloat16)));
+  INSTINCT_CUDA(cudaMalloc(&d_out_int8, q_vec.size() * sizeof(__nv_bfloat16)));
+  INSTINCT_CUDA(cudaMalloc(&d_p_out, q_heads * num_splits * head_dim * sizeof(float)));
+  INSTINCT_CUDA(cudaMalloc(&d_p_m, q_heads * num_splits * sizeof(float)));
+  INSTINCT_CUDA(cudaMalloc(&d_p_l, q_heads * num_splits * sizeof(float)));
+
+  instinct::launch_paged_gqa_decode_bf16(d_qvec, d_kv_bf16, nullptr, nullptr, d_out_base, d_lengths,
+                                         d_table, 1, q_heads, kv_heads, head_dim, num_blocks,
+                                         block_tokens, 0, 1, nullptr);
+  instinct::launch_splitk_paged_gqa_decode_bf16(d_qvec, d_kv_bf16, nullptr, nullptr, d_p_out, d_p_m,
+                                                d_p_l, d_out_splitk, d_lengths, d_table, 1, q_heads,
+                                                kv_heads, head_dim, num_blocks, block_tokens, 0, 1,
+                                                num_splits, nullptr);
+  instinct::launch_splitk_paged_gqa_decode_bf16(d_qvec, nullptr, d_kv_int8, d_kv_scales, d_p_out,
+                                                d_p_m, d_p_l, d_out_int8, d_lengths, d_table, 1,
+                                                q_heads, kv_heads, head_dim, num_blocks,
+                                                block_tokens, 0, 1, num_splits, nullptr);
+
+  std::vector<__nv_bfloat16> h_base(q_vec.size()), h_splitk(q_vec.size()), h_int8(q_vec.size());
+  INSTINCT_CUDA(cudaMemcpy(h_base.data(), d_out_base, q_vec.size() * sizeof(__nv_bfloat16),
+                           cudaMemcpyDeviceToHost));
+  INSTINCT_CUDA(cudaMemcpy(h_splitk.data(), d_out_splitk, q_vec.size() * sizeof(__nv_bfloat16),
+                           cudaMemcpyDeviceToHost));
+  INSTINCT_CUDA(cudaMemcpy(h_int8.data(), d_out_int8, q_vec.size() * sizeof(__nv_bfloat16),
+                           cudaMemcpyDeviceToHost));
+  for (std::size_t i = 0; i < q_vec.size(); ++i) {
+    expect_close(__bfloat162float(h_splitk[i]), __bfloat162float(h_base[i]), 5e-3F,
+                 "split-K 4:1 GQA matches online-softmax BF16");
+    expect_close(__bfloat162float(h_int8[i]), __bfloat162float(h_base[i]), 1.5e-2F,
+                 "INT8 split-K 4:1 GQA matches BF16 baseline");
+  }
+
+  cudaFree(d_p_l);
+  cudaFree(d_p_m);
+  cudaFree(d_p_out);
+  cudaFree(d_out_int8);
+  cudaFree(d_out_splitk);
+  cudaFree(d_out_base);
+  cudaFree(d_lengths);
+  cudaFree(d_table);
+  cudaFree(d_kv_scales);
+  cudaFree(d_kv_int8);
+  cudaFree(d_kv_bf16);
+  cudaFree(d_qvec);
+}
+
 }  // namespace
 
 int main() {
@@ -270,6 +425,7 @@ int main() {
   test_causal_softmax();
   test_rope_and_cache_write();
   test_paged_prefill_attention();
+  test_looped_bf16_kernels_and_splitk();
   INSTINCT_CUDA(cudaDeviceSynchronize());
   if (failures == 0) std::cout << "all CUDA tests passed\n";
   return failures == 0 ? 0 : 1;

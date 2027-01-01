@@ -45,6 +45,23 @@
       "request_timeout": 600,
       "native_tool_calls": true,
       "max_pending": 16
+    },
+    {
+      "type": "process",
+      "name": "850m-looped",
+      "group": "looped",
+      "optional": true,
+      "lazy": true,
+      "prestart": false,
+      "idle_seconds": 600,
+      "model": "models/850m-looped",
+      "tokenizer": "models/850m-looped",
+      "backend": "mlx",
+      "max_model_length": 8192,
+      "kv_cache_bytes": 1073741824,
+      "request_timeout": 300,
+      "native_tool_calls": false,
+      "max_pending": 8
     }
   ],
   "runtime": {

@@ -208,6 +208,16 @@ class Gateway:
                 for t, (i, at) in self._sessions.items()
                 if now - at < SESSION_SECONDS
             }
+            # Bound per-invite and total active sessions to prevent memory exhaustion.
+            same_invite = sorted(
+                ((at, t) for t, (i, at) in self._sessions.items() if i == invite["id"])
+            )
+            while len(same_invite) >= 8:
+                _, oldest = same_invite.pop(0)
+                self._sessions.pop(oldest, None)
+            if len(self._sessions) >= 256:
+                oldest = min(self._sessions.items(), key=lambda item: item[1][1])[0]
+                self._sessions.pop(oldest, None)
             self._sessions[token] = (invite["id"], now)
         return token
 
@@ -320,7 +330,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def _same_origin(self) -> bool:
         """State-changing browser requests must come from this page."""
-        host = self.headers.get("Host", "")
+        host = self.headers.get("Host", "").strip()
+        if not host or any(c.isspace() for c in host) or "/" in host:
+            return False
         origin = self.headers.get("Origin")
         if origin is not None and origin not in {f"https://{host}", f"http://{host}"}:
             return False
@@ -377,11 +389,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
             ):
                 invite = self._browser_invite()
                 query = urllib.parse.parse_qs(url.query)
+                wait_s = max(0.0, min(float(query.get("wait", ["20"])[0]), 30.0))
                 result = self.gateway.runs.events(
                     invite["id"],
                     parts[2],
                     after=max(0, int(query.get("after", ["0"])[0])),
-                    wait=float(query.get("wait", ["20"])[0]),
+                    wait=wait_s,
                 )
                 return self._json(200, result)
             if len(parts) >= 4 and parts[:2] == ["guest", "models"]:
@@ -404,13 +417,18 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 return self._sign_in()
             if path == "/guest/session/end":
                 self.gateway.end_session(self._cookie())
+                secure = (
+                    ""
+                    if self.headers.get("Host", "").startswith(("127.0.0.1", "localhost"))
+                    else "; Secure"
+                )
                 return self._json(
                     200,
                     {"signed_out": True},
                     [
                         (
                             "Set-Cookie",
-                            f"{COOKIE}=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/",
+                            f"{COOKIE}=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/{secure}",
                         )
                     ],
                 )
@@ -501,10 +519,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
             request_id = urllib.parse.unquote(rest[2])
             if method == "GET":
                 options = urllib.parse.parse_qs(query)
+                wait_s = max(0.0, min(float(options.get("wait", ["0"])[0]), 30.0))
                 result = service.get(
                     request_id,
-                    wait=float(options.get("wait", ["0"])[0]),
-                    since=int(options.get("since", ["0"])[0]),
+                    wait=wait_s,
+                    since=max(0, int(options.get("since", ["0"])[0])),
                 )
             elif method == "DELETE":
                 result = service.cancel(request_id)

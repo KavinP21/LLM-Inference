@@ -21,8 +21,9 @@ import numpy as np
 from .format import (
     ACTIVATIONS_BY_ID,
     ALIGNMENT,
+    CONFIG_RECURRENT_V4,
     CONFIG_V1,
-    CONFIG_V2,
+    CONFIG_V2_BODY,
     HEADER,
     MAGIC,
     MODEL_TYPES_BY_ID,
@@ -39,6 +40,7 @@ _DTYPES: dict[int, np.dtype] = {
     2: np.dtype("<f4"),
     3: np.dtype("<i4"),
     4: np.dtype("i1"),
+    5: np.dtype("<u2"),
 }
 
 
@@ -103,13 +105,16 @@ class ModelFile:
         if actual_data_digest != data_digest:
             raise ValueError("tensor data checksum mismatch")
 
-        config_struct = CONFIG_V1 if version == 1 else CONFIG_V2
-        if len(metadata) < config_struct.size:
-            raise ValueError("truncated model configuration")
-        values = config_struct.unpack_from(metadata)
         if version == 1:
+            if len(metadata) < CONFIG_V1.size:
+                raise ValueError("truncated model configuration")
+            values = CONFIG_V1.unpack_from(metadata)
             self.config = ModelConfig(*values[:-1])
+            tensor_count = values[-1]
+            cursor = CONFIG_V1.size
         else:
+            if len(metadata) < CONFIG_V2_BODY.size + 4:
+                raise ValueError("truncated model configuration")
             (
                 vocab_size,
                 hidden_size,
@@ -132,8 +137,8 @@ class ModelFile:
                 attn_logit_softcapping,
                 final_logit_softcapping,
                 norm_weight_offset,
-                tensor_count,
-            ) = values
+            ) = CONFIG_V2_BODY.unpack_from(metadata)
+            cursor = CONFIG_V2_BODY.size
             try:
                 model_type = MODEL_TYPES_BY_ID[model_type_id]
                 activation = ACTIVATIONS_BY_ID[activation_id]
@@ -141,6 +146,41 @@ class ModelFile:
                 raise ValueError(
                     f"unknown model configuration enum {exc.args[0]}"
                 ) from exc
+            extra: dict[str, object] = {}
+            if version >= 4 and model_type == "recurrent_depth":
+                if cursor + CONFIG_RECURRENT_V4.size + 4 > len(metadata):
+                    raise ValueError("truncated recurrent_depth configuration")
+                (
+                    prelude_layers,
+                    core_layers,
+                    coda_layers,
+                    default_recurrence,
+                    original_max_pos,
+                    kv_share_interval,
+                    lora_max_loops,
+                    lora_rank,
+                    rope_factor,
+                    lora_alpha,
+                    flags,
+                ) = CONFIG_RECURRENT_V4.unpack_from(metadata, cursor)
+                cursor += CONFIG_RECURRENT_V4.size
+                extra = {
+                    "prelude_layers": prelude_layers,
+                    "core_layers": core_layers,
+                    "coda_layers": coda_layers,
+                    "default_recurrence": default_recurrence,
+                    "original_max_position_embeddings": original_max_pos,
+                    "kv_share_interval": kv_share_interval,
+                    "lora_max_loops": lora_max_loops,
+                    "lora_rank": lora_rank,
+                    "rope_factor": rope_factor,
+                    "lora_alpha": lora_alpha,
+                    "has_halting_gate": bool(flags & 1),
+                    "qk_bias": bool(flags & 2),
+                    "tie_word_embeddings": bool(flags & 4),
+                }
+            tensor_count = struct.unpack_from("<I", metadata, cursor)[0]
+            cursor += 4
             self.config = ModelConfig(
                 vocab_size,
                 hidden_size,
@@ -163,13 +203,11 @@ class ModelFile:
                 attn_logit_softcapping,
                 final_logit_softcapping,
                 norm_weight_offset,
+                **extra,
             )
         self._validate_config(self.config)
-        tensor_count = values[-1]
         if tensor_count >= 10_000:
             raise ValueError("implausible tensor count")
-
-        cursor = config_struct.size
         tensors: dict[str, TensorInfo] = {}
         ordered: list[TensorInfo] = []
         for _ in range(tensor_count):
@@ -350,6 +388,15 @@ class ModelFile:
                 or config.norm_weight_offset != 1.0
             ):
                 raise ValueError("unsupported Gemma 3 architecture configuration")
+        elif config.model_type == "recurrent_depth":
+            if (
+                config.activation != "silu"
+                or config.core_layers <= 0
+                or config.prelude_layers + config.core_layers + config.coda_layers
+                != config.num_hidden_layers
+                or config.kv_share_interval < 1
+            ):
+                raise ValueError("unsupported recurrent_depth configuration")
         elif config.model_type != "qwen2" or config.activation != "silu":
             raise ValueError(f"unsupported model type {config.model_type!r}")
 

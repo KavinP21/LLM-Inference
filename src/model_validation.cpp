@@ -48,6 +48,83 @@ void validate_gemma3_weights(const ModelFile& file) {
   }
 }
 
+void validate_recurrent_depth_weights(const ModelFile& file) {
+  const auto& c = file.config();
+  check(c.model_type == ModelType::recurrent_depth,
+        "recurrent_depth validation requires a recurrent_depth artifact");
+  const auto expect = [&file](const std::string& name,
+                              std::initializer_list<std::uint32_t> shape) {
+    const auto& tensor = file.tensor(name);
+    check(tensor.dtype == DType::bf16,
+          "recurrent_depth execution requires BF16 tensors: " + name);
+    check(tensor.shape == std::vector<std::uint32_t>(shape),
+          "unexpected shape for " + name);
+  };
+
+  const auto d = c.hidden_size;
+  const auto q_width = c.num_attention_heads * c.head_dim();
+  const auto kv_width = c.num_kv_heads * c.head_dim();
+  const auto qkv_width = q_width + 2U * kv_width;
+
+  expect("embedding.weight", {c.vocab_size, d});
+  expect("lm_head.weight", {c.vocab_size, d});
+  expect("final_norm.weight", {d});
+  expect("adapter.weight_s", {d, d});
+  expect("adapter.weight_h", {d, d});
+
+  const auto expect_block = [&](const std::string& prefix) {
+    expect(prefix + "norm1.weight", {d});
+    expect(prefix + "norm2.weight", {d});
+    expect(prefix + "norm3.weight", {d});
+    expect(prefix + "norm4.weight", {d});
+    expect(prefix + "attention.qkv.weight", {qkv_width, d});
+    expect(prefix + "attention.out_proj.weight", {d, q_width});
+    if (c.qk_bias) {
+      expect(prefix + "attention.q_bias", {c.num_attention_heads, c.head_dim()});
+      expect(prefix + "attention.k_bias", {c.num_kv_heads, c.head_dim()});
+    }
+    expect(prefix + "mlp.gate_up.weight", {2U * c.intermediate_size, d});
+    expect(prefix + "mlp.down_proj.weight", {d, c.intermediate_size});
+  };
+
+  for (std::uint32_t i = 0; i < c.prelude_layers; ++i) {
+    expect_block("prelude." + std::to_string(i) + ".");
+  }
+  for (std::uint32_t i = 0; i < c.core_layers; ++i) {
+    expect_block("core." + std::to_string(i) + ".");
+  }
+  for (std::uint32_t i = 0; i < c.coda_layers; ++i) {
+    expect_block("coda." + std::to_string(i) + ".");
+  }
+
+  if (c.lora_rank > 0U) {
+    const auto r = c.lora_rank;
+    for (std::uint32_t loop = 0; loop < c.lora_max_loops; ++loop) {
+      const auto lp = "loop_adapters.adapter_loras." + std::to_string(loop) + ".";
+      expect(lp + "A_s", {r, d});
+      expect(lp + "A_h", {r, d});
+      expect(lp + "B", {d, r});
+      for (std::uint32_t i = 0; i < c.core_layers; ++i) {
+        const auto bp = "loop_adapters.block_loras." + std::to_string(loop) + "." +
+                        std::to_string(i) + ".";
+        expect(bp + "qkv_lora.A", {r, d});
+        expect(bp + "qkv_lora.B", {qkv_width, r});
+        expect(bp + "out_lora.A", {r, d});
+        expect(bp + "out_lora.B", {d, r});
+        expect(bp + "gate_up_lora.A", {r, d});
+        expect(bp + "gate_up_lora.B", {2U * c.intermediate_size, r});
+        expect(bp + "down_lora.A", {r, c.intermediate_size});
+        expect(bp + "down_lora.B", {d, r});
+      }
+    }
+  }
+
+  if (c.has_halting_gate) {
+    expect("halting_gate.proj.weight", {1U, d});
+    expect("halting_gate.proj.bias", {1U});
+  }
+}
+
 void validate_model_weights(const ModelFile& file) {
   std::unordered_set<std::string> supported;
   for (std::uint32_t layer = 0; layer < file.config().num_layers; ++layer) {
@@ -62,8 +139,15 @@ void validate_model_weights(const ModelFile& file) {
           "only internal projection weights may be quantized");
   }
   switch (file.config().model_type) {
-    case ModelType::qwen2: validate_qwen2_weights(file, true); return;
-    case ModelType::gemma3_text: validate_gemma3_weights(file); return;
+    case ModelType::qwen2:
+      validate_qwen2_weights(file, true);
+      return;
+    case ModelType::gemma3_text:
+      validate_gemma3_weights(file);
+      return;
+    case ModelType::recurrent_depth:
+      validate_recurrent_depth_weights(file);
+      return;
   }
   throw Error("no tensor contract for model type");
 }

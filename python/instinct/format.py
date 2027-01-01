@@ -13,14 +13,22 @@ import numpy as np
 MAGIC = b"INSTINCT"
 # Files written before the project was renamed.
 PREVIOUS_MAGIC = bytes.fromhex("464f5247454c4c4d")
-VERSION = 3
+VERSION = 4
 ALIGNMENT = 256
 HEADER = struct.Struct("<8sIIQQ32s32s")
 CONFIG_V1 = struct.Struct("<8I2fI")
+CONFIG_V2_BODY = struct.Struct("<13I8f")
 CONFIG_V2 = struct.Struct("<13I8fI")
+CONFIG_RECURRENT_V4 = struct.Struct("<8I2fI")
 CONFIG = CONFIG_V2
 TENSOR = struct.Struct("<HBBQQ")
-DTYPES = {np.dtype("<f2"): 1, np.dtype("<f4"): 2, np.dtype("<i4"): 3, np.dtype("i1"): 4}
+DTYPES = {
+    np.dtype("<f2"): 1,
+    np.dtype("<f4"): 2,
+    np.dtype("<i4"): 3,
+    np.dtype("i1"): 4,
+    np.dtype("<u2"): 5,  # raw BF16 payload stored as uint16 bits
+}
 QUANTIZATION = struct.Struct("<HBBH")
 
 
@@ -33,7 +41,7 @@ class QuantizationSpec:
     axis: int = 0
 
 
-MODEL_TYPES = {"qwen2": 1, "gemma3_text": 2}
+MODEL_TYPES = {"qwen2": 1, "gemma3_text": 2, "recurrent_depth": 3}
 MODEL_TYPES_BY_ID = {value: key for key, value in MODEL_TYPES.items()}
 ACTIVATIONS = {"silu": 1, "gelu_pytorch_tanh": 2}
 ACTIVATIONS_BY_ID = {value: key for key, value in ACTIVATIONS.items()}
@@ -62,6 +70,19 @@ class ModelConfig:
     attn_logit_softcapping: float = 0.0
     final_logit_softcapping: float = 0.0
     norm_weight_offset: float = 0.0
+    prelude_layers: int = 0
+    core_layers: int = 0
+    coda_layers: int = 0
+    default_recurrence: int = 8
+    original_max_position_embeddings: int = 2048
+    kv_share_interval: int = 1
+    lora_max_loops: int = 0
+    lora_rank: int = 0
+    rope_factor: float = 1.0
+    lora_alpha: float = 32.0
+    has_halting_gate: bool = False
+    qk_bias: bool = False
+    tie_word_embeddings: bool = False
 
     @property
     def attention_head_dim(self) -> int:
@@ -184,7 +205,10 @@ def write_engine(
     aliases = dict(aliases or {})
     quantization = dict(quantization or {})
     scale_names = {spec.scale_name for spec in quantization.values()}
-    version = 3 if quantization else 2
+    if config.model_type == "recurrent_depth":
+        version = 4
+    else:
+        version = 3 if quantization else 2
     for alias, target in aliases.items():
         if alias not in tensors or target not in tensors or alias == target:
             raise ValueError(f"invalid tensor alias {alias!r} -> {target!r}")
@@ -201,7 +225,9 @@ def write_engine(
             entries.append((name, target_array, offset))
             continue
         array = np.asarray(tensors[canonical])
-        if array.dtype.kind == "f":
+        if array.dtype == np.dtype("<u2") or array.dtype == np.uint16:
+            array = array.astype("<u2", copy=False)
+        elif array.dtype.kind == "f":
             array = array.astype(
                 "<f4" if canonical in scale_names else "<f2", copy=False
             )
@@ -229,7 +255,7 @@ def write_engine(
             f"unsupported model configuration value {exc.args[0]!r}"
         ) from exc
     metadata.write(
-        CONFIG_V2.pack(
+        CONFIG_V2_BODY.pack(
             config.vocab_size,
             config.hidden_size,
             config.intermediate_size,
@@ -251,9 +277,30 @@ def write_engine(
             config.attn_logit_softcapping,
             config.final_logit_softcapping,
             config.norm_weight_offset,
-            len(entries),
         )
     )
+    if version >= 4 and config.model_type == "recurrent_depth":
+        flags = (
+            (1 if config.has_halting_gate else 0)
+            | (2 if config.qk_bias else 0)
+            | (4 if config.tie_word_embeddings else 0)
+        )
+        metadata.write(
+            CONFIG_RECURRENT_V4.pack(
+                config.prelude_layers,
+                config.core_layers,
+                config.coda_layers,
+                config.default_recurrence,
+                config.original_max_position_embeddings,
+                config.kv_share_interval,
+                config.lora_max_loops,
+                config.lora_rank,
+                config.rope_factor,
+                config.lora_alpha,
+                flags,
+            )
+        )
+    metadata.write(struct.pack("<I", len(entries)))
     for name, array, offset in entries:
         encoded = name.encode("utf-8")
         if len(encoded) > 65535 or array.ndim == 0 or array.ndim > 8:

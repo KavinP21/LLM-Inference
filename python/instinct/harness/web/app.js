@@ -337,7 +337,7 @@
     const action = toolLabel(name, args).replace(/^(Read|Explored|Searched|Updated|Edited|Created|Ran|Checked|Reviewed|Used)\b/, (word) => ({
       Read: "Read", Explored: "Explore", Searched: "Search", Updated: "Update", Edited: "Edit", Created: "Create", Ran: "Run", Checked: "Check", Reviewed: "Review", Used: "Use",
     })[word]);
-    return `${action} — ${status === "denied" ? "declined" : status === "cancelled" ? "stopped" : "failed"}`;
+    return `${action} (${status === "denied" ? "declined" : status === "cancelled" ? "stopped" : "failed"})`;
   }
   function toolFailed(value) {
     if (typeof value === "string") {
@@ -450,7 +450,8 @@
       patch(node.querySelector(".turn-live"), liveMarkup(turn));
       const output = outputText(turn.output);
       const thought = output ? finalThought(turn) : "";
-      patch(node.querySelector(".turn-output"), output ? `${thought ? `<details class="live-thinking" data-key="thought-${escape(key)}">${disclosureSummary("Thought")}<p>${escape(thought)}</p></details>` : ""}<div class="markdown">${markdown(output)}</div><div class="output-actions"><button type="button" class="copy-response" data-copy-response="${escape(key)}">Copy response</button>${turn.status === "completed_with_failures" ? "Some delegated work needs attention." : ""}</div>` : "");
+      const telemetry = output ? turnTelemetry(turn) : "";
+      patch(node.querySelector(".turn-output"), output ? `${thought ? `<details class="live-thinking" data-key="thought-${escape(key)}">${disclosureSummary("Thought")}<p>${escape(thought)}</p></details>` : ""}<div class="markdown">${markdown(output)}</div><div class="output-actions"><button type="button" class="copy-response" data-copy-response="${escape(key)}">Copy response</button>${telemetry ? `<button type="button" class="turn-telemetry" data-open-speed title="Open Speed telemetry panel">${escape(telemetry)}</button>` : ""}${turn.status === "completed_with_failures" ? "Some delegated work needs attention." : ""}</div>` : "");
       patch(node.querySelector(".turn-error"), turn.error && !["cancelled", "interrupted"].includes(turn.status) ? `<p>${escape(turn.run_id ? "Instinct couldn’t finish this request. You can send a message to continue." : "The model couldn’t start. Your message is saved; send it again to retry.")}</p><details data-key="error-${escape(key)}">${disclosureSummary("Error details")}<pre>${escape(typeof turn.error === "string" ? turn.error : pretty(turn.error))}</pre></details>` : "");
       patch(node.querySelector(".turn-summary"), turn.summary ? `<details class="chat-summary" data-key="summary-${escape(key)}">${disclosureSummary("Earlier messages summarized")}<div class="markdown">${markdown(turn.summary)}</div></details>` : "");
       patch(node.querySelector(".turn-artifacts"), turn.run_id && turn.artifacts?.length ? `<div class="artifact-list">${turn.artifacts.map((artifact) => `<button type="button" class="artifact-button" data-artifact="${escape(artifact.path)}" data-run="${escape(turn.run_id)}" title="Download ${escape(artifact.path)}"><span aria-hidden="true">▤</span><span>${escape(artifact.path)}</span><span aria-hidden="true">↓</span></button>`).join("")}</div>` : "");
@@ -459,7 +460,7 @@
     renderStatusBar(); renderSelects();
     renderComposer();
     renderSettings(); renderDeveloper(); observeImages();
-    document.title = state.detail.chat?.title ? `${state.detail.chat.title} — Instinct` : "Instinct";
+    document.title = state.detail.chat?.title ? `${state.detail.chat.title} - Instinct` : "Instinct";
     if (follow) scrollBottom();
     else $("jump-bottom").hidden = nearBottom();
   }
@@ -500,11 +501,28 @@
     }
     return rows;
   }
+  function turnTelemetry(turn) {
+    const rows = generations([turn]).filter((row) => row.agent === "root");
+    const last = rows.at(-1);
+    if (!last) return "";
+    const m = last.metrics || {};
+    const parts = [];
+    if (m.decode_tps) parts.push(`${Number(m.decode_tps).toFixed(1)} tok/s`);
+    if (m.ttft_ms != null) parts.push(`TTFT ${Math.round(m.ttft_ms)} ms`);
+    const outTok = last.output_tokens || m.output_tokens;
+    if (outTok) parts.push(`${compact(outTok)} out`);
+    const prompt = m.prompt_tokens || last.input_tokens || 0;
+    const reused = m.reused_tokens || 0;
+    if (prompt && reused) parts.push(`${Math.round((100 * reused) / prompt)}% cached`);
+    if (last.model) parts.push(shortModel(last.model));
+    return parts.join(" · ");
+  }
   function shortModel(id) {
     const name = String(id || "").split(/[\\/]/).at(-1).replace(/-mlx$/, "");
     if (/^gemma-4.*abliterated/i.test(name)) return "Gemma 4 abliterated";
     if (/^gemma-4/i.test(name)) return "Gemma 4";
     if (/^qwen3\.5/i.test(name)) return "Qwen3.5";
+    if (/850m[-_]?looped/i.test(name)) return "850M-Looped";
     return name;
   }
   function compact(value) {
@@ -533,6 +551,16 @@
     const workers = (state.live?.workers || []).filter((worker) => worker.state === "busy");
     $("live-speed").hidden = !busy.length;
     $("live-speed").textContent = busy.length ? `${workers.length || busy.length} generating` : "";
+    const lastGen = generations().filter((row) => row.agent === "root").at(-1);
+    const lastSpeed = $("last-speed");
+    if (lastSpeed) {
+      const m = lastGen?.metrics || {};
+      const parts = [];
+      if (m.decode_tps) parts.push(`${Number(m.decode_tps).toFixed(1)} tok/s`);
+      if (m.ttft_ms != null) parts.push(`${Math.round(m.ttft_ms)} ms TTFT`);
+      lastSpeed.hidden = busy.length > 0 || !parts.length;
+      lastSpeed.textContent = parts.join(" · ");
+    }
   }
   function renderContext() {
     const usage = contextUsage();
@@ -549,7 +577,12 @@
     ["medium", "Medium", "Thinks things through, up to about four thousand tokens. A good default for real work."],
     ["high", "High", "Thinks for as long as it needs. Best for hard bugs and design questions; slowest."],
   ];
-  const MODEL_NOTES = { driver: "Strongest. Hands work to sub-agents.", subagent: "Fastest and lightest.", abliterated: "Gemma 4 with its refusals removed. Loads when a chat picks it." };
+  const MODEL_NOTES = {
+    driver: "Strongest. Hands work to sub-agents.",
+    subagent: "Fastest and lightest.",
+    abliterated: "Gemma 4 with its refusals removed. Loads when a chat picks it.",
+    looped: "Custom 850M recurrent-depth model (R=8, 8K context).",
+  };
   // "Gemma 4 26B A4B abliterated" -> "Gemma 4 abliterated", "Qwen3.5-4B" -> "Qwen3.5".
   function shortLabel(label) { return String(label || "").replace(/\s+\d+B(\s+A\d+B)?/g, "").replace(/-\d+B$/, ""); }
   function currentMode() {
@@ -1630,6 +1663,8 @@
     if (command) { runCommand(command.dataset.command); return; }
     const code = event.target.closest("[data-copy-code]");
     if (code) { copy(code.closest(".code-block").querySelector("code").textContent, code); return; }
+    const openSpeed = event.target.closest("[data-open-speed]");
+    if (openSpeed) { toggleDeveloper(true, "performance"); return; }
     const response = event.target.closest("[data-copy-response]");
     if (response) {
       const turn = state.detail?.turns?.find((entry, i) => String(entry.turn_id || entry.run_id || `turn-${i}`) === response.dataset.copyResponse);
@@ -1696,7 +1731,8 @@
   $("context-compact").addEventListener("click", () => { closePopovers(); compactChat(); });
   document.querySelectorAll("dialog.popover").forEach((panel) => panel.addEventListener("close", () => panel.anchor?.setAttribute("aria-expanded", "false")));
   document.addEventListener("pointerdown", (event) => { if (!event.target.closest("dialog.popover, [aria-haspopup=dialog]")) closePopovers(); });
-  $("live-speed").addEventListener("click", () => toggleDeveloper(true, "system"));
+  $("live-speed").addEventListener("click", () => toggleDeveloper(true, "performance"));
+  $("last-speed")?.addEventListener("click", () => toggleDeveloper(true, "performance"));
   $("toggle-sidebar").addEventListener("click", () => toggleSidebar());
   $("close-sidebar").addEventListener("click", () => { toggleSidebar(false); $("toggle-sidebar").focus(); });
   $("new-chat").addEventListener("click", () => selectChat(null));
@@ -2032,38 +2068,10 @@
     $("sign-in").showModal();
     return false;
   }
-  // The welcome screen's mark in 3D: slices of the mark stacked in depth give
-  // it thickness, and it turns a little toward the pointer, easing back to a
-  // resting angle when the pointer leaves.
   function buildWelcomeMark() {
     const host = $("welcome-object");
-    const depth = 12;
-    host.innerHTML = `<div class="mark3d">${Array.from({ length: depth }, (_, index) => `<svg class="${index === depth - 1 ? "face" : "side"}" viewBox="0 0 32 32" style="transform: translateZ(${((index - depth + 1) * 0.75).toFixed(2)}px)"><use href="#instinct-mark"/></svg>`).join("")}</div>`;
-    const mark = host.firstElementChild;
-    const rest = { x: 10, y: -22 };
-    const pose = { ...rest };
-    let target = rest, frame = 0, settle;
-    const apply = () => { mark.style.transform = `rotateX(${pose.x.toFixed(2)}deg) rotateY(${pose.y.toFixed(2)}deg)`; };
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { Object.assign(pose, rest); apply(); return; }
-    const step = () => {
-      pose.x += (target.x - pose.x) * 0.08;
-      pose.y += (target.y - pose.y) * 0.08;
-      apply();
-      frame = Math.abs(target.x - pose.x) + Math.abs(target.y - pose.y) > 0.05 ? requestAnimationFrame(step) : 0;
-    };
-    const aim = (next) => { target = next; if (!frame) frame = requestAnimationFrame(step); };
-    document.addEventListener("pointermove", (event) => {
-      if ($("welcome").hidden) return;
-      const box = host.getBoundingClientRect();
-      const dx = (event.clientX - box.left - box.width / 2) / 420;
-      const dy = (event.clientY - box.top - box.height / 2) / 420;
-      const clamp = (value) => Math.max(-1, Math.min(1, value));
-      aim({ x: rest.x - clamp(dy) * 18, y: clamp(dx) * 34 });
-      clearTimeout(settle);
-      settle = setTimeout(() => aim(rest), 2500);
-    });
-    document.documentElement.addEventListener("pointerleave", () => aim(rest));
-    aim(rest);
+    if (!host) return;
+    host.innerHTML = `<svg viewBox="0 0 32 32" aria-hidden="true"><use href="#instinct-mark"/></svg>`;
   }
   async function boot() {
     buildWelcomeMark();

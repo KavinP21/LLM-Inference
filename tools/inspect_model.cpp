@@ -15,14 +15,26 @@ int main(int argc, char** argv) {
     const auto& config = model.config();
     const auto model_type = config.model_type == instinct::ModelType::qwen2
                                 ? "qwen2"
-                                : "gemma3_text";
+                                : (config.model_type == instinct::ModelType::gemma3_text
+                                       ? "gemma3_text"
+                                       : "recurrent_depth");
     std::cout << "format: Instinct v" << model.format_version() << '\n'
               << "model_type: " << model_type << '\n'
               << "vocab_size: " << config.vocab_size << '\n'
               << "hidden_size: " << config.hidden_size << '\n'
               << "intermediate_size: " << config.intermediate_size << '\n'
-              << "layers: " << config.num_layers << '\n'
-              << "attention_heads: " << config.num_attention_heads << '\n'
+              << "layers: " << config.num_layers << '\n';
+    if (config.model_type == instinct::ModelType::recurrent_depth) {
+      std::cout << "recurrent_topology: " << config.prelude_layers << "+"
+                << config.core_layers << "x" << config.default_recurrence << "+"
+                << config.coda_layers << '\n'
+                << "kv_share_interval: " << config.kv_share_interval << '\n'
+                << "kv_layers_default: " << config.kv_layer_count() << '\n'
+                << "lora_rank: " << config.lora_rank << " (max_loops=" << config.lora_max_loops
+                << ")\n"
+                << "halting_gate: " << (config.has_halting_gate ? "true" : "false") << '\n';
+    }
+    std::cout << "attention_heads: " << config.num_attention_heads << '\n'
               << "kv_heads: " << config.num_kv_heads << '\n'
               << "head_dim: " << config.head_dim() << '\n'
               << "max_positions: " << config.max_position_embeddings << '\n'

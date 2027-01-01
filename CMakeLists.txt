@@ -36,9 +36,12 @@ if(INSTINCT_ENABLE_CUDA)
         cuda/cuda_arena.cu
         cuda/execution_context.cu
         cuda/kernels.cu
+        cuda/looped_kernels.cu
         cuda/model_weights.cu
         cuda/qwen_model.cu
-        cuda/engine.cu)
+        cuda/looped_model.cu
+        cuda/engine.cu
+        cuda/looped_engine.cu)
     target_include_directories(instinct_cuda PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(instinct_cuda PUBLIC instinct_host CUDA::cudart CUDA::cublasLt CUDA::nvToolsExt)
     target_compile_definitions(instinct_cuda PUBLIC INSTINCT_HAS_CUDA=1)
@@ -47,6 +50,13 @@ if(INSTINCT_ENABLE_CUDA)
         CUDA_STANDARD 20
         CUDA_STANDARD_REQUIRED ON
         POSITION_INDEPENDENT_CODE ON)
+
+    add_executable(instinct-bench-looped tools/bench_looped.cu)
+    target_link_libraries(instinct-bench-looped PRIVATE instinct_cuda)
+    set_target_properties(instinct-bench-looped PROPERTIES
+        CUDA_ARCHITECTURES "86"
+        CUDA_STANDARD 20
+        CUDA_STANDARD_REQUIRED ON)
   else()
     message(STATUS "CUDA compiler not found; building portable host components only")
     set(INSTINCT_ENABLE_CUDA OFF)
