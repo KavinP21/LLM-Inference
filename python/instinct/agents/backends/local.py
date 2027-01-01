@@ -433,6 +433,8 @@ class LocalModelBackend:
                 f"prompt has {len(token_ids)} tokens; {max_tokens} output tokens exceed the {context_limit}-token context"
             )
         check()
+        started = time.perf_counter()
+        first_token_at: float | None = None
         engine_request_id = self._engine.submit(token_ids, max_tokens, self._eos)
         output: list[int] = []
         completed = False
@@ -445,15 +447,34 @@ class LocalModelBackend:
                         raise BackendError(
                             "engine emitted a token for an unowned request"
                         )
+                    if first_token_at is None:
+                        first_token_at = time.perf_counter()
                     output.append(int(event.token))
                     completed = bool(event.finished)
+                    if request_id and not completed:
+                        try:
+                            self.partial[request_id] = self._tokenizer.decode(
+                                output, skip_special_tokens=True
+                            )
+                        except Exception:
+                            pass
                 if len(output) > max_tokens:
                     raise BackendError("engine exceeded the generation token budget")
             check()
+            finished = time.perf_counter()
             text = self._tokenizer.decode(output, skip_special_tokens=True)
             if not isinstance(text, str):
                 raise BackendError("tokenizer did not decode text")
             self._completed += 1
+            ttft = (first_token_at or finished) - started
+            decode_seconds = max(finished - (first_token_at or finished), 1e-9)
+            metrics = {
+                "prompt_tokens": len(token_ids),
+                "output_tokens": len(output),
+                "ttft_ms": round(ttft * 1000.0, 1),
+                "decode_tps": round(max(len(output) - 1, 0) / decode_seconds, 1),
+                "total_ms": round((finished - started) * 1000.0, 1),
+            }
             return Generation(
                 text=text,
                 input_tokens=len(token_ids),
@@ -462,8 +483,10 @@ class LocalModelBackend:
                 if output and output[-1] in self._eos
                 else "length",
                 model=self.config.model,
+                metrics=metrics,
             )
         finally:
+            self.partial.pop(request_id, None)
             if not completed:
                 self._engine.cancel(engine_request_id)
             self._forget(engine_request_id)
