@@ -56,8 +56,15 @@ ExecutionContext::LinearPlan& ExecutionContext::linear_plan(const LinearKey& key
   cublasLtMatmulPreference_t preference{};
   const cudaDataType_t dtype = key.is_bf16 ? CUDA_R_16BF : CUDA_R_16F;
   try {
+    // Compute row-major D[M,N] = alpha * A[M,K] * B[N,K]^T + beta * C[M,N] + bias[N]
+    // using the native column-major TN transpose identity:
+    //   D^T[N,M] = alpha * (B^T[K,N])^T * A^T[K,M] + beta * C^T[N,M] + bias[N]
+    // This keeps full cuBLASLt Tensor Core and bias-epilogue coverage on CUDA 12/13.
     INSTINCT_CUBLAS(cublasLtMatmulDescCreate(&plan->operation, CUBLAS_COMPUTE_32F, CUDA_R_32F));
-    const cublasOperation_t trans_b = CUBLAS_OP_T;
+    const cublasOperation_t trans_a = CUBLAS_OP_T;
+    const cublasOperation_t trans_b = CUBLAS_OP_N;
+    INSTINCT_CUBLAS(cublasLtMatmulDescSetAttribute(
+        plan->operation, CUBLASLT_MATMUL_DESC_TRANSA, &trans_a, sizeof(trans_a)));
     INSTINCT_CUBLAS(cublasLtMatmulDescSetAttribute(
         plan->operation, CUBLASLT_MATMUL_DESC_TRANSB, &trans_b, sizeof(trans_b)));
     if (key.bias) {
@@ -67,14 +74,9 @@ ExecutionContext::LinearPlan& ExecutionContext::linear_plan(const LinearKey& key
       INSTINCT_CUBLAS(cublasLtMatmulDescSetAttribute(
           plan->operation, CUBLASLT_MATMUL_DESC_BIAS_DATA_TYPE, &dtype, sizeof(dtype)));
     }
-    INSTINCT_CUBLAS(cublasLtMatrixLayoutCreate(&plan->a_layout, dtype, key.m, key.k, key.k));
-    INSTINCT_CUBLAS(cublasLtMatrixLayoutCreate(&plan->b_layout, dtype, key.n, key.k, key.k));
-    INSTINCT_CUBLAS(cublasLtMatrixLayoutCreate(&plan->d_layout, dtype, key.m, key.n, key.n));
-    const cublasLtOrder_t row_major = CUBLASLT_ORDER_ROW;
-    for (auto layout : {plan->a_layout, plan->b_layout, plan->d_layout}) {
-      INSTINCT_CUBLAS(cublasLtMatrixLayoutSetAttribute(
-          layout, CUBLASLT_MATRIX_LAYOUT_ORDER, &row_major, sizeof(row_major)));
-    }
+    INSTINCT_CUBLAS(cublasLtMatrixLayoutCreate(&plan->a_layout, dtype, key.k, key.n, key.k));
+    INSTINCT_CUBLAS(cublasLtMatrixLayoutCreate(&plan->b_layout, dtype, key.k, key.m, key.k));
+    INSTINCT_CUBLAS(cublasLtMatrixLayoutCreate(&plan->d_layout, dtype, key.n, key.m, key.n));
     INSTINCT_CUBLAS(cublasLtMatmulPreferenceCreate(&preference));
     const auto workspace_bytes = workspace_.capacity();
     INSTINCT_CUBLAS(cublasLtMatmulPreferenceSetAttribute(
@@ -108,7 +110,7 @@ void ExecutionContext::linear_fp16(const void* a, const void* b, const void* bia
   constexpr float alpha = 1.0F;
   constexpr float beta = 0.0F;
   INSTINCT_CUBLAS(cublasLtMatmul(
-      blas_, plan.operation, &alpha, a, plan.a_layout, b, plan.b_layout, &beta,
+      blas_, plan.operation, &alpha, b, plan.a_layout, a, plan.b_layout, &beta,
       d, plan.d_layout, d, plan.d_layout, &plan.algorithm,
       workspace_.data(), workspace_.capacity(), stream_));
 }
@@ -125,7 +127,7 @@ void ExecutionContext::linear_bf16(const void* a, const void* b, const void* bia
   }
   const void* c_ptr = (c_in != nullptr) ? c_in : d;
   INSTINCT_CUBLAS(cublasLtMatmul(
-      blas_, plan.operation, &alpha, a, plan.a_layout, b, plan.b_layout, &beta,
+      blas_, plan.operation, &alpha, b, plan.a_layout, a, plan.b_layout, &beta,
       c_ptr, plan.d_layout, d, plan.d_layout, &plan.algorithm,
       workspace_.data(), workspace_.capacity(), stream_));
 }
