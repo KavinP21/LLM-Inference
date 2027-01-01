@@ -45,16 +45,18 @@ final class Backend {
             let url = URL(fileURLWithPath: custom)
             if fm.fileExists(atPath: url.path) { return url }
         }
-        let gemmaWeights = root.appendingPathComponent("models/gemma-4-26b-a4b-mlx/model.safetensors.index.json")
-        let gemmaShard = root.appendingPathComponent("models/gemma-4-26b-a4b-mlx/model-00001-of-00003.safetensors")
-        let gemmaSingle = root.appendingPathComponent("models/gemma-4-26b-a4b-mlx/model.safetensors")
-        if fm.fileExists(atPath: gemmaWeights.path) &&
-           (fm.fileExists(atPath: gemmaShard.path) || fm.fileExists(atPath: gemmaSingle.path)) {
-            return root.appendingPathComponent("examples/instinct.json")
-        }
-        let loopedDir = root.appendingPathComponent("models/850m-looped/model.safetensors")
-        if fm.fileExists(atPath: loopedDir.path) {
-            return root.appendingPathComponent("examples/agents-looped.json")
+        let candidates = [
+            "models/gemma-4-26b-a4b-mlx",
+            "models/gemma-4-26b-a4b-abliterated-mlx",
+            "models/qwen3.5-4b-mlx",
+            "models/850m-looped",
+        ]
+        for rel in candidates {
+            let dir = root.appendingPathComponent(rel, isDirectory: true)
+            if let files = try? fm.contentsOfDirectory(atPath: dir.path),
+               files.contains(where: { $0.hasSuffix(".safetensors") }) {
+                return root.appendingPathComponent("examples/instinct.json")
+            }
         }
         return nil
     }

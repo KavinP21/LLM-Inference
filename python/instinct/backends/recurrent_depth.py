@@ -174,6 +174,7 @@ class RecurrentDepthModel:
         self.model_type = "recurrent_depth"
         self.dtype = mx.bfloat16
         self.recurrence_depth = max(1, int(recurrence_depth or self.default_recurrence))
+        self.max_recurrence = max(16, self.recurrence_depth)
         self.lora_scale = (
             self.lora_alpha / float(self.lora_rank) if self.lora_rank > 0 else 0.0
         )
@@ -243,12 +244,11 @@ class RecurrentDepthModel:
         self._rope_ext = (mx.array(cos_ext), mx.array(sin_ext))
         mx.eval(self._init_state_table, *self._rope_base, *self._rope_ext)
 
-        kv_groups = (
-            self.recurrence_depth + self.kv_share_interval - 1
+        self.max_kv_groups = (
+            self.max_recurrence + self.kv_share_interval - 1
         ) // self.kv_share_interval
-        self.total_kv_layers = (
-            self.prelude_layers + kv_groups * self.core_layers + self.coda_layers
-        )
+        self.coda_offset = self.prelude_layers + self.max_kv_groups * self.core_layers
+        self.total_kv_layers = self.coda_offset + self.coda_layers
         self.kv_groups = [
             KVGroup(
                 "full",
@@ -355,11 +355,16 @@ class RecurrentDepthModel:
         # Hoist constant H @ W_h^T outside the recurrent loop.
         q_const = h @ w["adapter.weight_h"].T
 
+        requested = getattr(batch, "recurrence_depth", None)
+        depth = (
+            max(1, min(self.max_recurrence, int(requested)))
+            if requested is not None
+            else self.recurrence_depth
+        )
         interval = self.kv_share_interval
-        kv_groups = (self.recurrence_depth + interval - 1) // interval
-        coda_offset = self.prelude_layers + kv_groups * self.core_layers
+        coda_offset = self.coda_offset
 
-        for r in range(self.recurrence_depth):
+        for r in range(depth):
             nxt = state @ w["adapter.weight_s"].T + q_const
             loop_idx = min(r, self.lora_max_loops - 1) if self.lora_rank > 0 else -1
             if loop_idx >= 0:

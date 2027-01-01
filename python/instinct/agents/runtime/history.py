@@ -55,7 +55,7 @@ class ContextMixin:
         only what was appended since needs the byte bound.
         """
         bound = conservative_input_tokens(messages)
-        if not self.native_mode:
+        if not self.native_mode and not getattr(self, "plain_chat", False):
             return bound
         event = self.store.last_event(run_id, agent_id, "generation")
         saved = event and self.store.generation_input(
@@ -289,7 +289,11 @@ class ContextMixin:
         if self.native_mode:
             history = self._compacted(run_id, agent_id, history)
         # Persisted notes let native prompts grow by appending between compactions.
-        menu = "" if self.native_mode else self._legal_menu(run_id, agent_id, config)
+        menu = (
+            ""
+            if self.native_mode or self._plain_chat_mode(config)
+            else self._legal_menu(run_id, agent_id, config)
+        )
 
         def with_menu(messages: list[ChatMessage]) -> list[ChatMessage]:
             if not menu:

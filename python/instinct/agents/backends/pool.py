@@ -149,6 +149,14 @@ class WorkerPool:
             for backend in self.backends.values()
         )
 
+    def group_supports_native_tools(self, group: str | None) -> bool:
+        names = self.members(group)
+        return bool(names) and all(
+            getattr(self.backends[name], "supports_native_tools", False) is True
+            and callable(getattr(self.backends[name], "generate_action", None))
+            for name in names
+        )
+
     def _prune_routes(self) -> None:
         now = time.monotonic()
         for request_id, (_, created) in tuple(self._routes.items()):
@@ -196,7 +204,18 @@ class WorkerPool:
         group: str | None = None,
         affinity: str | None = None,
     ) -> Generation:
-        if not self.supports_native_tools:
+        if worker is not None:
+            target = self.backends.get(worker)
+            supported = (
+                target is not None
+                and getattr(target, "supports_native_tools", False) is True
+                and callable(getattr(target, "generate_action", None))
+            )
+        elif group is not None:
+            supported = self.group_supports_native_tools(group)
+        else:
+            supported = self.supports_native_tools
+        if not supported:
             raise RequestValidationError(
                 "every replica in a native-tool pool must support native tool calls"
             )

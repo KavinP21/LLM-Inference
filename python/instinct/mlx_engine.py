@@ -42,6 +42,7 @@ class Request:
     checkpoints: tuple[int, ...]
     # (position, [tokens, hidden]) embeddings that replace image placeholders.
     images: tuple[tuple[int, Any], ...] = ()
+    recurrence_depth: int | None = None
     state: SequenceState = SequenceState.WAITING
     output: list[int] = field(default_factory=list)
     reason: str = ""
@@ -185,6 +186,7 @@ class MlxEngine:
         cache_namespace: str = "",
         checkpoints: Iterable[int] = (),
         images: Iterable[tuple[int, Any]] = (),
+        recurrence_depth: int | None = None,
     ) -> int:
         """Queue a prompt. ``checkpoints`` are prompt lengths to keep in the
         prefix cache on the way, such as the end of a shared system prompt.
@@ -220,6 +222,7 @@ class MlxEngine:
             cache_namespace,
             marks,
             tuple(sorted(images, key=lambda item: item[0])),
+            recurrence_depth=recurrence_depth,
         )
         for at, embeddings in request.images:
             if at < 0 or at + int(embeddings.shape[0]) > prompt.size:
@@ -413,7 +416,15 @@ class MlxEngine:
         events: list[TokenEvent] = []
         try:
             if decoding:
-                events += self._decode(decoding)
+                first_depth = decoding[0].recurrence_depth
+                if any(r.recurrence_depth != first_depth for r in decoding):
+                    grouped: dict[int | None, list[Request]] = {}
+                    for r in decoding:
+                        grouped.setdefault(r.recurrence_depth, []).append(r)
+                    for group in grouped.values():
+                        events += self._decode(group)
+                else:
+                    events += self._decode(decoding)
             if prefilling is not None:
                 events += self._prefill(prefilling, burst=not decoding)
         except Exception:
@@ -466,6 +477,7 @@ class MlxEngine:
             },
             slot=request.slot,
             images=request.images,
+            recurrence_depth=request.recurrence_depth,
         )
         logits = self.model.forward(batch)
         request.length = end
@@ -487,6 +499,7 @@ class MlxEngine:
             slots=np.array([r.slot for r in requests])
             if self.cache.state_groups
             else None,
+            recurrence_depth=requests[0].recurrence_depth,
         )
         logits = self.model.forward(batch)
         for request in requests:

@@ -37,6 +37,11 @@ MODELS = {
         "0e7ffd5c629ef7719d4cbc04069232580bfa9d9c",
         "models/qwen3.5-4b-mlx",
     ),
+    "850m-looped": (
+        "kavin251/850M-Looped",
+        None,
+        "models/850m-looped",
+    ),
 }
 # The assistant (Gemma 4's MTP drafter) is only fetched by name until the
 # engine drafts with it; so is the abliterated Gemma.
@@ -48,13 +53,14 @@ def prepare(name: str, root: Path = Path(".")) -> dict:
 
     repo, revision, directory = MODELS[name]
     target = root / directory
-    snapshot_download(
-        repo,
-        revision=revision,
-        local_dir=str(target),
-        allow_patterns=["*.json", "*.jinja", "*.safetensors", "*.txt"],
-        max_workers=8,
-    )
+    kwargs = {
+        "local_dir": str(target),
+        "allow_patterns": ["*.json", "*.jinja", "*.safetensors", "*.txt"],
+        "max_workers": 8,
+    }
+    if revision is not None:
+        kwargs["revision"] = revision
+    snapshot_download(repo, **kwargs)
     size = sum(f.stat().st_size for f in target.glob("*.safetensors"))
     return {
         "name": name,

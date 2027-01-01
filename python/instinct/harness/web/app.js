@@ -509,6 +509,7 @@
     const parts = [];
     if (m.decode_tps) parts.push(`${Number(m.decode_tps).toFixed(1)} tok/s`);
     if (m.ttft_ms != null) parts.push(`TTFT ${Math.round(m.ttft_ms)} ms`);
+    if (m.recurrence_depth) parts.push(`R=${m.recurrence_depth}`);
     const outTok = last.output_tokens || m.output_tokens;
     if (outTok) parts.push(`${compact(outTok)} out`);
     const prompt = m.prompt_tokens || last.input_tokens || 0;
@@ -558,6 +559,7 @@
       const parts = [];
       if (m.decode_tps) parts.push(`${Number(m.decode_tps).toFixed(1)} tok/s`);
       if (m.ttft_ms != null) parts.push(`${Math.round(m.ttft_ms)} ms TTFT`);
+      if (m.recurrence_depth) parts.push(`R=${m.recurrence_depth}`);
       lastSpeed.hidden = busy.length > 0 || !parts.length;
       lastSpeed.textContent = parts.join(" · ");
     }
@@ -577,12 +579,24 @@
     ["medium", "Medium", "Thinks things through, up to about four thousand tokens. A good default for real work."],
     ["high", "High", "Thinks for as long as it needs. Best for hard bugs and design questions; slowest."],
   ];
+  const RECURRENT_EFFORTS = [
+    ["off", "Fast · R=4", "4 recurrent loops (20 effective layers). Fastest response for quick questions."],
+    ["low", "Low · R=6", "6 recurrent loops (28 effective layers). Light latent reasoning."],
+    ["medium", "Medium · R=8", "8 recurrent loops (36 effective layers). Balanced depth and speed."],
+    ["high", "High · R=16", "16 recurrent loops (68 effective layers). Maximum latent reasoning depth; slowest."],
+  ];
   const MODEL_NOTES = {
     driver: "Strongest. Hands work to sub-agents.",
     subagent: "Fastest and lightest.",
     abliterated: "Gemma 4 with its refusals removed. Loads when a chat picks it.",
-    looped: "Custom 850M recurrent-depth model (R=8, 8K context).",
+    looped: "Custom 850M recurrent-depth model (R=4..16, 8K context).",
   };
+  function isLoopedModel(entry) {
+    return Boolean(entry && (entry.id === "looped" || /850m[-_]?looped/i.test(entry.label || "")));
+  }
+  function activeEfforts(entry = chosenModel()) {
+    return isLoopedModel(entry) ? RECURRENT_EFFORTS : EFFORTS;
+  }
   // "Gemma 4 26B A4B abliterated" -> "Gemma 4 abliterated", "Qwen3.5-4B" -> "Qwen3.5".
   function shortLabel(label) { return String(label || "").replace(/\s+\d+B(\s+A\d+B)?/g, "").replace(/-\d+B$/, ""); }
   function currentMode() {
@@ -595,23 +609,25 @@
   function renderSelects() {
     const { model, effort } = currentMode();
     const demo = state.overview?.mode === "demo";
-    const level = Math.max(0, EFFORTS.findIndex(([value]) => value === effort));
     const chosen = state.models.find((entry) => entry.id === model) || state.models[0];
+    const efforts = activeEfforts(chosen);
+    const level = Math.max(0, efforts.findIndex(([value]) => value === effort));
     $("mode-picker").hidden = demo && state.models.length < 2;
     $("mode-model").textContent = chosen ? shortLabel(chosen.label) : "Model";
-    $("mode-effort").textContent = demo ? "" : EFFORTS[level][1];
+    $("mode-effort").textContent = demo ? "" : efforts[level][1];
     $("mode-models-section").hidden = state.models.length < 2;
     $("mode-effort-section").hidden = demo;
     patch($("mode-models"), state.models.map((entry) => `<button type="button" role="radio" class="mode-model-option" data-model="${escape(entry.id)}" aria-checked="${entry.id === chosen?.id}"><span><strong>${escape(entry.label)}</strong><small>${escape([MODEL_NOTES[entry.id], entry.context ? `${Math.round(entry.context / 1024)}K context` : ""].filter(Boolean).join(" · "))}</small></span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 10.5l3 3 7-7"></path></svg></button>`).join(""));
     if (document.activeElement !== $("effort-slider")) showEffort(level);
   }
   function showEffort(level) {
+    const efforts = activeEfforts();
     const slider = $("effort-slider");
     slider.value = String(level);
     slider.style.setProperty("--fill", `${(level / 3) * 100}%`);
-    slider.setAttribute("aria-valuetext", EFFORTS[level][1]);
-    $("mode-level").textContent = EFFORTS[level][1];
-    $("effort-help").textContent = EFFORTS[level][2];
+    slider.setAttribute("aria-valuetext", efforts[level][1]);
+    $("mode-level").textContent = efforts[level][1];
+    $("effort-help").textContent = efforts[level][2];
     document.querySelectorAll(".effort-ticks span").forEach((tick, index) => tick.classList.toggle("active", index === level));
   }
   // Popovers open next to the control that opens them and close on a click
@@ -651,7 +667,7 @@
     try {
       const result = await api(`/api/chats/${encodeURIComponent(state.selected)}/settings`, { [key]: value });
       if (state.detail?.chat) Object.assign(state.detail.chat, result);
-      toast(key === "model" ? `Next replies use ${chosenModel()?.label || value}` : `Reasoning set to ${EFFORTS.find(([name]) => name === value)?.[1] || value}`);
+      toast(key === "model" ? `Next replies use ${chosenModel()?.label || value}` : `Reasoning set to ${activeEfforts().find(([name]) => name === value)?.[1] || value}`);
       renderOverview();
     } catch (error) { toast(error.message, true); renderSelects(); }
   }

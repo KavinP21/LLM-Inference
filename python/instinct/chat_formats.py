@@ -20,6 +20,14 @@ EFFORT_BUDGETS: dict[str, int | None] = {
     "high": 0,
 }
 
+# Reasoning effort -> recurrent depth R for RecurrentDepth (850M-Looped).
+RECURRENT_EFFORT_DEPTH: dict[str, int] = {
+    "off": 4,
+    "low": 6,
+    "medium": 8,
+    "high": 16,
+}
+
 
 @dataclass(frozen=True)
 class ChatFamily:
@@ -64,6 +72,15 @@ def thinking_budget(effort: str) -> int | None:
         return EFFORT_BUDGETS[effort]
     except KeyError:
         raise ValueError(f"effort must be one of {sorted(EFFORT_BUDGETS)}") from None
+
+
+def recurrent_depth_for(effort: str) -> int:
+    try:
+        return RECURRENT_EFFORT_DEPTH[effort]
+    except KeyError:
+        raise ValueError(
+            f"effort must be one of {sorted(RECURRENT_EFFORT_DEPTH)}"
+        ) from None
 
 
 def split_thinking(text: str, family: ChatFamily) -> tuple[str, str, bool]:

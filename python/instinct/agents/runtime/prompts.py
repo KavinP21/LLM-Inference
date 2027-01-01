@@ -83,6 +83,19 @@ class PromptMixin:
                     else ""
                 )
             )
+        if config.max_context_tokens <= 16_384:
+            tool_names = ", ".join(
+                sorted((self.tools.keys() & available) | {"journal_read"})
+            )
+            return (
+                delegated
+                + "You are a task-solving agent in Instinct. Work from observed evidence. "
+                "Every reply MUST be one JSON object with no Markdown fences: "
+                'either {"action":"<tool>","args":{...}} or {"action":"finish","result":"<answer>"}. '
+                f"Available tools: {tool_names}. "
+                f"Limits: {config.max_agents} agents, depth {config.max_depth}, "
+                f"{config.max_steps_per_agent} actions."
+            )
         tool_specs = {
             name: self.tool_descriptions.get(
                 name, "Use the documented arguments for this tool."
@@ -292,6 +305,18 @@ class PromptMixin:
         if all(child.status in TERMINAL for child in children) and not unseen:
             schemas["finish"] = (
                 "Exactly {action,result}: action='finish', result is your nonempty evidence-based answer STRING. For JSON answers escape the inner JSON into this string."
+            )
+        if config.max_context_tokens <= 16_384:
+            compact = {
+                "agent": agent_id,
+                "tools": sorted(available),
+                "remaining_steps": config.max_steps_per_agent - agent.steps,
+                "actions": sorted(schemas.keys()),
+            }
+            return (
+                "ACTION MENU: "
+                + json.dumps(compact, ensure_ascii=False)
+                + " Reply with one JSON action object."
             )
         run = self.store.run(run_id)
         state = {

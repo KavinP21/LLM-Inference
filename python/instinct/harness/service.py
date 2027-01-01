@@ -431,6 +431,9 @@ class AppService:
         runtime_class = (
             ConversationRuntime if manifest.get("conversation") else AgentRuntime
         )
+        extra_kwargs = (
+            {"plain_chat": not self.demo} if manifest.get("conversation") else {}
+        )
         runtime = runtime_class(
             self.backend,
             self.store,
@@ -441,6 +444,7 @@ class AppService:
             replay_safe_tools=safe,
             mutating_tools=mutations,
             completion_validator=validator,
+            **extra_kwargs,
         )
         self.runtimes[run_id], self.gates[run_id] = runtime, gate
         return runtime

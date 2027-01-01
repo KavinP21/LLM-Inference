@@ -131,7 +131,17 @@ def _media_size(item):
 class ConversationRuntime(AgentRuntime):
     """Keep chat behavior and the current request across context projection."""
 
+    def __init__(self, *args, plain_chat: bool = False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.plain_chat = plain_chat
+
     def _system_prompt(self, config, *, task="", **kwargs):
+        if self._plain_chat_mode(config):
+            return (
+                "You are Instinct, a concise and helpful local AI assistant. "
+                "Answer the user's request directly and clearly in plain text or Markdown. "
+                "Be honest about what you know and do not invent file contents or tool results you have not seen."
+            )
         return super()._system_prompt(config, task=task, **kwargs) + (
             "\nConversation behavior: Answer the latest user request naturally and "
             "concisely, replying in plain text or Markdown. Greetings, explanations "
@@ -201,8 +211,9 @@ class ConversationRuntime(AgentRuntime):
             "[Earlier conversation context was omitted to retain the complete current request. The saved chat still contains those messages.]",
         )
         tail = []
+        has_menu = not self.native_mode and not self._plain_chat_mode(config)
         # DSL agents end with the legal menu, which is re-added below.
-        for message in projected[1:] if self.native_mode else projected[1:-1]:
+        for message in projected[1:-1] if has_menu else projected[1:]:
             if message.role == "user" and message.content == task:
                 continue
             if message.role == "user" and message.content.startswith(task + "\n\n"):
@@ -218,7 +229,7 @@ class ConversationRuntime(AgentRuntime):
             marker,
             *tail,
         ]
-        if not self.native_mode:
+        if has_menu:
             projected.append(
                 ChatMessage("user", self._legal_menu(run_id, agent_id, config))
             )
@@ -533,10 +544,24 @@ class ConversationController:
         """Apply a chat's model and effort choice to its runtime configuration."""
         configuration = dict(configuration)
         if "model" in payload:
-            choices = {model["id"] for model in self.service.models()}
-            if payload["model"] not in choices:
+            models_by_id = {model["id"]: model for model in self.service.models()}
+            if payload["model"] not in models_by_id:
                 raise ValueError("unknown model")
             configuration["driver_group"] = payload["model"]
+            chosen_ctx = models_by_id[payload["model"]].get("context")
+            base_runtime = self.service.config.get("runtime", {})
+            base_ctx = base_runtime.get(
+                "max_context_tokens", RuntimeConfig.max_context_tokens
+            )
+            base_out = base_runtime.get(
+                "max_output_tokens", RuntimeConfig.max_output_tokens
+            )
+            if isinstance(chosen_ctx, int) and chosen_ctx > 0:
+                effective_ctx = min(base_ctx, chosen_ctx)
+                configuration["max_context_tokens"] = effective_ctx
+                configuration["max_output_tokens"] = min(
+                    base_out, max(256, effective_ctx // 4)
+                )
         if "effort" in payload:
             if payload["effort"] not in EFFORT_BUDGETS:
                 raise ValueError(f"effort must be one of {sorted(EFFORT_BUDGETS)}")
@@ -558,8 +583,12 @@ class ConversationController:
     def _chat_settings(self, configuration: dict) -> dict:
         models = self.service.models()
         default = models[0]["id"] if models else None
+        ids = {model["id"] for model in models}
+        selected = configuration.get("driver_group")
+        if selected not in ids:
+            selected = default
         return {
-            "model": configuration.get("driver_group") or default,
+            "model": selected,
             "effort": configuration.get("effort", "off"),
             "context_limit": configuration.get("max_context_tokens"),
         }
@@ -845,6 +874,8 @@ class ConversationController:
             return self.history_bytes
         config = json.loads(chat["configuration"])
         tokens = config.get("max_context_tokens", RuntimeConfig.max_context_tokens)
+        if tokens < 40_000:
+            return max(4_096, tokens * 3 // 5)
         return max(48_000, tokens * 6 // 5)
 
     @staticmethod

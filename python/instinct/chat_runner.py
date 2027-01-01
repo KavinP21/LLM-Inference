@@ -40,6 +40,7 @@ from .chat_formats import (
     ChatFamily,
     family_for,
     incremental_suffix,
+    recurrent_depth_for,
     split_thinking,
     thinking_budget,
     to_gemma_messages,
@@ -95,6 +96,7 @@ class _Job:
     counting: bool = False
     # (position, content key, pixels) for each image in the prompt.
     images: list[tuple[int, str, Any]] = field(default_factory=list)
+    recurrence_depth: int | None = None
     tokens: queue.Queue = field(default_factory=queue.Queue)
     request_id: int | None = None
     error: BaseException | None = None
@@ -147,10 +149,12 @@ def checkpoint_fingerprint(path: str | Path) -> dict[str, str]:
     }
 
 
-def _render_key(tools: Any, thinking: bool) -> str:
+def _render_key(tools: Any, thinking: bool, recurrence_depth: int | None = None) -> str:
     """Requests render alike, and can share sessions, when these match."""
     return hashlib.sha256(
-        json.dumps([tools, thinking], sort_keys=True, default=str).encode()
+        json.dumps(
+            [tools, thinking, recurrence_depth], sort_keys=True, default=str
+        ).encode()
     ).hexdigest()
 
 
@@ -309,6 +313,7 @@ class ChatRunner:
                             cache_namespace=job.namespace,
                             checkpoints=job.checkpoints,
                             images=images,
+                            recurrence_depth=job.recurrence_depth,
                         )
                         jobs[job.request_id] = job
                     except Exception as exc:  # Reported to the caller, not the loop.
@@ -632,8 +637,15 @@ class ChatRunner:
     ) -> RunnerResult:
         started = time.perf_counter()
         messages = list(messages)
-        budget = thinking_budget(effort)
-        thinking = budget is not None
+        recurrence_depth: int | None = None
+        if self.model_type == "recurrent_depth":
+            recurrence_depth = recurrent_depth_for(effort)
+            budget = None
+            thinking = False
+            namespace = f"{namespace}:R{recurrence_depth}"
+        else:
+            budget = thinking_budget(effort)
+            thinking = budget is not None
         family = self.family
         if temperature is None:
             # Greedy without thinking keeps tool calls deterministic; thinking
@@ -645,7 +657,7 @@ class ChatRunner:
             top_k=family.top_k if top_k is None else top_k,
             seed=seed,
         )
-        render_key = _render_key(tools, thinking)
+        render_key = _render_key(tools, thinking, recurrence_depth)
         ids, text, source, checkpoints, cut = self._prepare(
             messages, tools, thinking, render_key
         )
@@ -688,6 +700,7 @@ class ChatRunner:
             self._encode(family.think_close),
             counting=opens_thinking,
             images=images,
+            recurrence_depth=recurrence_depth,
         )
         if self._closed:
             raise RuntimeError("the model runner is closed")
@@ -774,6 +787,11 @@ class ChatRunner:
             "effort": effort,
             "temperature": temperature,
             "batch": self.engine.stats()["running"],
+            **(
+                {"recurrence_depth": recurrence_depth}
+                if recurrence_depth is not None
+                else {}
+            ),
         }
         with self._lock:
             self.totals["requests"] += 1

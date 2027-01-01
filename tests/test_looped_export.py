@@ -205,3 +205,167 @@ def test_recurrent_depth_mlx_engine_prefill_and_decode(tmp_path: Path) -> None:
 
     assert len(out_dir) > 0
     assert out_dir == out_bin
+
+
+def test_recurrent_depth_effort_mapping() -> None:
+    from instinct.chat_formats import RECURRENT_EFFORT_DEPTH, recurrent_depth_for
+
+    assert RECURRENT_EFFORT_DEPTH == {"off": 4, "low": 6, "medium": 8, "high": 16}
+    assert recurrent_depth_for("off") == 4
+    assert recurrent_depth_for("high") == 16
+    with pytest.raises(ValueError):
+        recurrent_depth_for("ultra")
+
+
+def test_load_config_skips_weightless_optional_dir_and_clamps_driver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from instinct.agents.cli import load_config
+
+    monkeypatch.chdir(tmp_path)
+    partial = tmp_path / "models" / "gemma"
+    partial.mkdir(parents=True)
+    (partial / "config.json").write_text("{}")
+
+    looped = tmp_path / "models" / "looped"
+    looped.mkdir(parents=True)
+    (looped / "config.json").write_text("{}")
+    (looped / "model.safetensors").write_bytes(b"0" * 64)
+
+    cfg_path = tmp_path / "instinct.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "workers": [
+                    {
+                        "type": "process",
+                        "name": "gemma-4",
+                        "group": "driver",
+                        "optional": True,
+                        "model": "models/gemma",
+                        "tokenizer": "models/gemma",
+                        "max_model_length": 262144,
+                        "kv_cache_bytes": 1024,
+                    },
+                    {
+                        "type": "process",
+                        "name": "850m-looped",
+                        "group": "looped",
+                        "optional": True,
+                        "model": "models/looped",
+                        "tokenizer": "models/looped",
+                        "max_model_length": 8192,
+                        "kv_cache_bytes": 1024,
+                    },
+                ],
+                "runtime": {
+                    "driver_group": "driver",
+                    "subagent_group": "subagent",
+                    "max_context_tokens": 250000,
+                    "max_output_tokens": 8192,
+                },
+            }
+        )
+    )
+    loaded = load_config(cfg_path)
+    assert [w["name"] for w in loaded["workers"]] == ["850m-looped"]
+    assert loaded["runtime"]["driver_group"] == "looped"
+    assert loaded["runtime"]["subagent_group"] == "looped"
+    assert loaded["runtime"]["max_context_tokens"] == 8192
+    assert loaded["runtime"]["max_output_tokens"] == 2048
+
+
+def test_mixed_pool_native_tools_and_8k_plain_chat(tmp_path: Path) -> None:
+    import asyncio
+
+    from instinct.agents.backends.pool import WorkerPool
+    from instinct.agents.protocol import Generation
+    from instinct.harness.service import AppService
+
+    class NativeWorker:
+        supports_native_tools = True
+        max_model_length = 262144
+
+        async def generate(self, messages, max_tokens, request_id, **kw):
+            return Generation("ok", 10, 2, model="gemma")
+
+        async def generate_action(
+            self, messages, max_tokens, request_id, tool_specs, **kw
+        ):
+            return Generation("ok", 10, 2, model="gemma")
+
+        async def close(self):
+            pass
+
+    class LoopedWorker:
+        supports_native_tools = False
+        max_model_length = 8192
+
+        async def generate(self, messages, max_tokens, request_id, **kw):
+            assert sum(len(m.content) for m in messages) < 1000
+            return Generation(
+                "The derivative of x^2 is 2x.",
+                42,
+                9,
+                model="models/850m-looped",
+                metrics={"recurrence_depth": 4},
+            )
+
+        async def close(self):
+            pass
+
+    async def run_check() -> None:
+        pool = WorkerPool(
+            {"gemma": NativeWorker(), "looped": LoopedWorker()},
+            groups={"gemma": "driver", "looped": "looped"},
+        )
+        assert pool.group_supports_native_tools("driver") is True
+        assert pool.group_supports_native_tools("looped") is False
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        svc = AppService(
+            ws,
+            tmp_path / "state",
+            backend=pool,
+            config={
+                "workers": [
+                    {
+                        "name": "looped",
+                        "group": "looped",
+                        "model": "models/850m-looped",
+                        "max_model_length": 8192,
+                    }
+                ],
+                "runtime": {
+                    "driver_group": "looped",
+                    "subagent_group": "looped",
+                    "max_context_tokens": 8192,
+                    "max_output_tokens": 2048,
+                },
+            },
+        )
+        try:
+            created = await svc.dispatch(
+                "POST",
+                "/api/chats",
+                {"message": "What is d/dx of x^2?", "policy": "read_only"},
+            )
+            for _ in range(200):
+                detail = await svc.dispatch(
+                    "GET", f"/api/chats/{created['chat_id']}", {}
+                )
+                if detail["turns"][-1]["status"] not in {
+                    "loading",
+                    "running",
+                    "queued",
+                }:
+                    break
+                await asyncio.sleep(0.01)
+            turn = detail["turns"][-1]
+            assert turn["status"] == "completed", turn.get("error")
+            assert turn["output"] == "The derivative of x^2 is 2x."
+        finally:
+            await svc.close()
+
+    asyncio.run(run_check())

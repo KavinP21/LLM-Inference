@@ -28,6 +28,17 @@ from .store import AgentStore
 from .tools import WorkspaceTools
 
 
+def _optional_model_present(model_path: str) -> bool:
+    path = Path(model_path)
+    if not path.exists():
+        return False
+    # A directory that still has config.json after weights were deleted shouldn't
+    # be treated as an installed model.
+    if path.is_dir() and (path / "config.json").is_file():
+        return any(path.glob("*.safetensors")) or any(path.glob("*.bin"))
+    return True
+
+
 def load_config(path: str | Path) -> dict:
     data = Path(path).read_bytes()
     if len(data) > 128_000:
@@ -60,10 +71,35 @@ def load_config(path: str | Path) -> dict:
     config["workers"] = [
         worker
         for worker in workers
-        if not (worker.get("optional") and not Path(worker.get("model", "")).exists())
+        if not (
+            worker.get("optional")
+            and not _optional_model_present(worker.get("model", ""))
+        )
     ]
     if not config["workers"]:
         raise ValueError("every worker is optional and none of their models exist")
+    groups = [w["group"] for w in config["workers"] if w.get("group")]
+    runtime = config.get("runtime")
+    if isinstance(runtime, dict) and groups:
+        fallback = groups[0]
+        if runtime.get("driver_group") not in groups:
+            runtime["driver_group"] = fallback
+        if runtime.get("subagent_group") not in groups:
+            runtime["subagent_group"] = fallback
+        driver_limits = [
+            w["max_model_length"]
+            for w in config["workers"]
+            if w.get("group") == runtime["driver_group"]
+            and isinstance(w.get("max_model_length"), int)
+            and w["max_model_length"] > 0
+        ]
+        if driver_limits:
+            driver_ctx = min(driver_limits)
+            if runtime.get("max_context_tokens", driver_ctx) > driver_ctx:
+                runtime["max_context_tokens"] = driver_ctx
+            max_out = max(256, driver_ctx // 4)
+            if runtime.get("max_output_tokens", max_out) > max_out:
+                runtime["max_output_tokens"] = max_out
     memory.check(config)
     return config
 

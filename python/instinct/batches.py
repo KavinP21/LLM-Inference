@@ -36,6 +36,7 @@ class PrefillBatch:
         tables: dict[str, np.ndarray],
         slot: int = -1,
         images: Sequence[tuple[int, Any]] = (),
+        recurrence_depth: int | None = None,
     ) -> None:
         mx = cache.mx
         self.cache = cache
@@ -44,6 +45,7 @@ class PrefillBatch:
         self.count = int(tokens.shape[0])
         self.start = start
         self.slot = slot
+        self.recurrence_depth = recurrence_depth
         end = start + self.count
         # Image soft tokens inside this chunk (the scheduler never splits one)
         # replace the placeholder embeddings and attend to each other both ways.
@@ -154,6 +156,7 @@ class DecodeBatch:
         positions: np.ndarray,
         tables: dict[str, list[np.ndarray]],
         slots: np.ndarray | None = None,
+        recurrence_depth: int | None = None,
     ) -> None:
         mx = cache.mx
         self.cache = cache
@@ -164,6 +167,7 @@ class DecodeBatch:
         self.lengths = mx.array((positions + 1).astype(np.int32))
         self.longest = int(positions.max()) + 1
         self.slots = None if slots is None else mx.array(slots.astype(np.int32))
+        self.recurrence_depth = recurrence_depth
         page = cache.page_size
         self._write: dict[str, Any] = {}
         self._tables: dict[str, Any] = {}

@@ -74,7 +74,13 @@ class AgentRuntime(PromptMixin, ContextMixin, ActionMixin):
                 "tools must map nonempty names of at most 128 characters to callables"
             )
         self.tool_descriptions = dict(tool_descriptions or {})
-        self.native_mode = bool(getattr(backend, "supports_native_tools", False))
+        self.config = config or RuntimeConfig()
+        group_native = getattr(backend, "group_supports_native_tools", None)
+        if callable(group_native):
+            self.native_mode = bool(group_native(self.config.driver_group))
+        else:
+            self.native_mode = bool(getattr(backend, "supports_native_tools", False))
+        self.plain_chat = False
         self.tool_schemas = dict(tool_schemas or {})
         for name, description in self.tool_descriptions.items():
             if isinstance(description, dict) and isinstance(
@@ -114,7 +120,6 @@ class AgentRuntime(PromptMixin, ContextMixin, ActionMixin):
             raise TypeError("mutating_tools must contain tool names")
         if self.replay_safe_tools - self.tools.keys():
             raise ValueError("replay_safe_tools contains unknown tool names")
-        self.config = config or RuntimeConfig()
         self._semaphore = asyncio.Semaphore(self.config.max_concurrent_generations)
         self._active: set[str] = set()
         self._owners: dict[str, str] = {}
@@ -171,6 +176,13 @@ class AgentRuntime(PromptMixin, ContextMixin, ActionMixin):
             raise ValueError("resume must preserve completion validator scope")
         config = RuntimeConfig(**run["config"])
         return await self._drive(run_id, config, recover=True)
+
+    def _plain_chat_mode(self, config: RuntimeConfig) -> bool:
+        return (
+            self.plain_chat
+            and not self.native_mode
+            and config.max_context_tokens <= 16_384
+        )
 
     def _wake(self, run_id: str) -> None:
         wakeup = self._wakeups.get(run_id)
@@ -1043,6 +1055,32 @@ class AgentRuntime(PromptMixin, ContextMixin, ActionMixin):
                     action = {"action": "batch", "items": actions}
                 else:
                     action = actions[0]
+            elif self._plain_chat_mode(config):
+                raw_text = generation.text.strip()
+                if not raw_text:
+                    raise ProtocolError("empty reply")
+                if raw_text.startswith("{"):
+                    try:
+                        action = parse_action(
+                            raw_text,
+                            allowed_tools=self._allowed_tools(run_id, agent_id),
+                        )
+                    except ProtocolError:
+                        action = parse_action(
+                            json.dumps(
+                                {"action": "finish", "result": raw_text},
+                                ensure_ascii=False,
+                            ),
+                            max_chars=max(32_768, len(raw_text) + 64),
+                        )
+                else:
+                    action = parse_action(
+                        json.dumps(
+                            {"action": "finish", "result": raw_text},
+                            ensure_ascii=False,
+                        ),
+                        max_chars=max(32_768, len(raw_text) + 64),
+                    )
             else:
                 action = parse_action(
                     generation.text, allowed_tools=self._allowed_tools(run_id, agent_id)
