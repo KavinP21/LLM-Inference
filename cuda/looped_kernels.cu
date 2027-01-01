@@ -645,6 +645,35 @@ __global__ void splitk_paged_gqa_decode_kernel(
                                               block_tokens, head_dim);
           }
         }
+      } else if ((head_dim & 7) == 0) {
+        // 64-bit (8x int8) coalesced vector loads with hoisted per-token FP16 scales.
+        const int vecs_per_tok = head_dim >> 3;
+        const int total_vecs = valid_tokens * vecs_per_tok;
+        const auto k_block_base = kv_elem_index(physical, kv_layer, 0, kv_head, 0, 0,
+                                                total_kv_layers, kv_heads, block_tokens, head_dim);
+        const auto v_block_base = kv_elem_index(physical, kv_layer, 1, kv_head, 0, 0,
+                                                total_kv_layers, kv_heads, block_tokens, head_dim);
+        const auto k_scale_base = kv_scale_index(physical, kv_layer, 0, kv_head, 0, total_kv_layers,
+                                                 kv_heads, block_tokens);
+        const auto v_scale_base = kv_scale_index(physical, kv_layer, 1, kv_head, 0, total_kv_layers,
+                                                 kv_heads, block_tokens);
+        const auto* k_vec = reinterpret_cast<const uint2*>(kv_int8 + k_block_base);
+        const auto* v_vec = reinterpret_cast<const uint2*>(kv_int8 + v_block_base);
+        for (int vidx = threadIdx.x; vidx < total_vecs; vidx += blockDim.x) {
+          const int t = vidx / vecs_per_tok;
+          const int d0 = (vidx % vecs_per_tok) << 3;
+          const uint2 k_raw = k_vec[vidx];
+          const uint2 v_raw = v_vec[vidx];
+          const float ks = __half2float(kv_scales[k_scale_base + t]);
+          const float vs = __half2float(kv_scales[v_scale_base + t]);
+          const auto* kb = reinterpret_cast<const std::int8_t*>(&k_raw);
+          const auto* vb = reinterpret_cast<const std::int8_t*>(&v_raw);
+#pragma unroll
+          for (int j = 0; j < 8; ++j) {
+            k_tile[t][d0 + j] = static_cast<float>(kb[j]) * ks;
+            v_tile[t][d0 + j] = static_cast<float>(vb[j]) * vs;
+          }
+        }
       } else {
         for (int idx = threadIdx.x; idx < total_tile; idx += blockDim.x) {
           const int t = idx / head_dim;

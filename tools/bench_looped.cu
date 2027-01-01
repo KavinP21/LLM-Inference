@@ -63,9 +63,11 @@ int main(int argc, char** argv) {
        {depth, true, true, false, false, 8, false, false, 0.0F, 4, 42}},
       {"Iter 2: + Cross-Loop KV Share + Split-K GQA",
        {depth, true, true, true, true, 8, false, false, 0.0F, 4, 42}},
-      {"Iter 3: + INT8 Paged KV Cache (4x KV cut)",
+      {"Iter 3: + Vectorized INT8 Paged KV (4x KV cut)",
        {depth, true, true, true, true, 8, true, false, 0.0F, 4, 42}},
-      {"Iter 4: + CUDA Graphs (Single-Launch Decode)",
+      {"Iter 4a: + CUDA Graphs (BF16 KV)",
+       {depth, true, true, true, true, 8, false, true, 0.0F, 4, 42}},
+      {"Iter 4b: + CUDA Graphs (INT8 KV)",
        {depth, true, true, true, true, 8, true, true, 0.0F, 4, 42}},
   };
 
