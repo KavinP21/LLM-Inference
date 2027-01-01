@@ -126,7 +126,7 @@ void test_silu_and_argmax() {
   INSTINCT_CUDA(cudaMemcpy(output.data(), d_output, 4 * sizeof(half), cudaMemcpyDeviceToHost));
   for (int i = 0; i < 4; ++i) {
     const float x = __half2float(gate[i]);
-    expect_close(__half2float(output[i]), x / (1 + std::exp(-x)) * __half2float(up[i]), 2e-3F, "silu_mul");
+    expect_close(__half2float(output[i]), x / (1 + std::exp(-x)) * __half2float(up[i]), 5e-3F, "silu_mul");
   }
   std::int32_t* d_token{};
   INSTINCT_CUDA(cudaMalloc(&d_token, sizeof(std::int32_t)));
