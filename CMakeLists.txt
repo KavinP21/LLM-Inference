@@ -43,7 +43,13 @@ if(INSTINCT_ENABLE_CUDA)
         cuda/engine.cu
         cuda/looped_engine.cu)
     target_include_directories(instinct_cuda PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    target_link_libraries(instinct_cuda PUBLIC instinct_host CUDA::cudart CUDA::cublasLt CUDA::nvToolsExt)
+    set(INSTINCT_NVTX_TARGET "")
+    if(TARGET CUDA::nvtx3)
+      set(INSTINCT_NVTX_TARGET CUDA::nvtx3)
+    elseif(TARGET CUDA::nvToolsExt)
+      set(INSTINCT_NVTX_TARGET CUDA::nvToolsExt)
+    endif()
+    target_link_libraries(instinct_cuda PUBLIC instinct_host CUDA::cudart CUDA::cublasLt ${INSTINCT_NVTX_TARGET})
     target_compile_definitions(instinct_cuda PUBLIC INSTINCT_HAS_CUDA=1)
     set_target_properties(instinct_cuda PROPERTIES
         CUDA_ARCHITECTURES "86"
