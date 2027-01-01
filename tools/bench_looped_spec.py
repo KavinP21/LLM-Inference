@@ -15,7 +15,10 @@ from pathlib import Path
 
 from transformers import AutoTokenizer
 
-import _instinct
+try:
+    from instinct import _instinct
+except ImportError:
+    import _instinct
 
 
 PROMPTS = [
