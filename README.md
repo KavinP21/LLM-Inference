@@ -14,6 +14,8 @@ turns as the context fills.
 [Install and use the Mac app](docs/app.md). [Share your models with anyone, anywhere](docs/guests.md), with
 their files kept on their own computer.
 
+![Instinct C++20/CUDA Looped Runtime](docs/architecture-instinct-cuda.svg)
+
 ## The inference engine
 
 Underneath is an LLM inference engine written from scratch in Python and C++/CUDA,
@@ -66,16 +68,16 @@ workload and run settings.
 
 Measured with `instinct-bench-looped` (64 decode tokens after prefill + 4 warmups,
 608.1 GB/s peak GDDR6X bandwidth). Prefill logits match PyTorch BF16 at
-`cos = 0.99996` (`top-1` match at `R=8`), and `Iter 0` matches `Iter 4`
+`cos = 0.999961` (`top-1` match at `R=8`), and `Iter 0` matches `Iter 4`
 token-for-token under greedy decoding.
 
 | Workload | `Iter 0` Naive | `Iter 1` Split-Adapter + Fused Norm | `Iter 2` KV-Share + Split-K GQA | `Iter 4` + CUDA Graphs | Speedup | Peak BW |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `B=1, R=4` (20L, 256 ctx) | 52.0 tok/s | 52.5 tok/s | 96.3 tok/s | **103.3 tok/s** | 1.99× | 65.0% |
-| `B=1, R=6` (28L, 256 ctx) | 37.4 tok/s | 37.9 tok/s | 69.8 tok/s | **73.1 tok/s** | 1.95× | 62.9% |
-| `B=1, R=8` (36L, 256 ctx) | 29.3 tok/s | 31.2 tok/s | 54.5 tok/s | **63.3 tok/s** | 2.16× | 69.2% |
-| `B=8, R=8` (36L, 256 ctx) | 207.7 tok/s | 209.9 tok/s | 326.5 tok/s | **333.0 tok/s** | 1.60× | 48.2% |
-| `B=4, R=8` (36L, 1536 ctx) | 37.9 tok/s | 38.0 tok/s | **135.5 tok/s** | 123.6 tok/s | 3.58× | 38.0% |
+| `B=1, R=4` (20L, 256 ctx) | 55.9 tok/s | 56.5 tok/s | 103.7 tok/s | **112.9 tok/s** | 2.02× | 71.1% |
+| `B=1, R=6` (28L, 256 ctx) | 40.1 tok/s | 38.7 tok/s | 72.0 tok/s | **81.8 tok/s** | 2.04× | 70.5% |
+| `B=1, R=8` (36L, 256 ctx) | 31.3 tok/s | 31.7 tok/s | 59.0 tok/s | **64.8 tok/s** | 2.07× | 70.9% |
+| `B=8, R=8` (36L, 256 ctx) | 208.3 tok/s | 204.5 tok/s | 310.2 tok/s | **345.2 tok/s** | 1.66× | 50.0% |
+| `B=4, R=8` (36L, 1536 ctx) | 36.9 tok/s | 36.4 tok/s | 134.7 tok/s | **142.3 tok/s** | 3.86× | 39.9% |
 
 See [docs/looped-850m-cuda.md](docs/looped-850m-cuda.md) for full build, export,
 and parity instructions.
@@ -89,7 +91,7 @@ and parity instructions.
 | 256K context | Gemma 4 answers from a 262K-token prompt and releases every page afterwards; prefill takes 29 minutes |
 | NVIDIA via MLX | Custom CUDA kernels for paged decode attention and Qwen3.5's gated delta rule, with a portable fallback. They compile for Turing through Hopper and match float64 references under a CPU emulator in CI, but **haven't run on an NVIDIA GPU yet**. An 8 GB RTX 3070 Ti runs Qwen3.5; Gemma 4 needs 20 GB or more. See [NVIDIA setup](docs/nvidia.md). |
 | 850M-Looped on MLX | Runs `kavin251/850M-Looped` (safetensors or v4 `.engine`) on Apple silicon with `mx.compile`-fused Sandwich RMSNorm/SwiGLU/YaRN RoPE, hoisted split-adapter, `kv_share_interval=2`, and per-turn depth selection (`Fast R=4` / `Low R=6` / `Medium R=8` / `High R=16`). Verified at `~34–39 tok/s` (`R=8/4`) on M3 Max with `0.038` mean BF16 logit diff vs PyTorch. |
-| C++ CUDA engine | Verified on RTX 3070 Ti (CUDA 13.5, SM 8.6) and CI (`nvidia/cuda:12.6.3`). Supports Qwen2 FP16 (`v2`) and `kavin251/850M-Looped` BF16 (`v4`: split-adapter `beta=1.0`, fused `bf16x2` Sandwich RMSNorm/SwiGLU, cross-loop KV sharing, vectorized `uint4`/`uint2` FlashDecoding Split-K 4:1 GQA, INT8 paged KV, CUDA Graphs, `HaltingGate`). Achieves `103.3 tok/s` (`R=4`) / `63.3 tok/s` (`R=8`, 69.2% GDDR6X peak) and `cos = 0.99996` vs PyTorch. See [850M-Looped CUDA guide](docs/looped-850m-cuda.md). |
+| C++ CUDA engine | Verified on RTX 3070 Ti (CUDA 13.5, SM 8.6) and CI (`nvidia/cuda:12.6.3`). Supports Qwen2 FP16 (`v2`) and `kavin251/850M-Looped` BF16 (`v4`: split-adapter `beta=1.0`, fused `bf16x2` Sandwich RMSNorm/SwiGLU, cross-loop KV sharing, vectorized `uint4`/`uint2` FlashDecoding Split-K 4:1 GQA, INT8 paged KV, CUDA Graphs, `HaltingGate`, lossless self-speculative `R_draft → R_target`). Achieves `112.9 tok/s` (`R=4`, 71.1% GDDR6X peak) / `64.8 tok/s` (`R=8`, 70.9% peak) / `142.3 tok/s` (`B=4`, 1,536 ctx, 3.86×) and `cos = 0.999961` vs PyTorch. See [850M-Looped CUDA guide](docs/looped-850m-cuda.md). |
 
 See [docs/roadmap.md](docs/roadmap.md) for what's next.
 

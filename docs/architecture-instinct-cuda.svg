@@ -1,0 +1,186 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" width="1200" height="720">
+  <defs>
+    <style>
+      .outer { fill: #FAFBFC; stroke: #CBD5E1; stroke-width: 1.5; }
+      .card-slate { fill: #F8FAFC; stroke: #CBD5E1; stroke-width: 1.25; }
+      .card-blue { fill: #EFF6FF; stroke: #93C5FD; stroke-width: 1.25; }
+      .card-green { fill: #ECFDF5; stroke: #86EFAC; stroke-width: 1.25; }
+      .card-amber { fill: #FFFBEB; stroke: #FCD34D; stroke-width: 1.25; }
+      .box { fill: #FFFFFF; stroke: #CBD5E1; stroke-width: 1.1; }
+      .box-blue { fill: #FFFFFF; stroke: #60A5FA; stroke-width: 1.2; }
+      .pill-blue { fill: #DBEAFE; stroke: #93C5FD; stroke-width: 1; }
+      .pill-green { fill: #D1FAE5; stroke: #6EE7B7; stroke-width: 1; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 21px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 15px; font-weight: 500; fill: #475569; }
+      .sec-title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 14.5px; font-weight: 700; fill: #0F172A; }
+      .sec-blue { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 14.5px; font-weight: 700; fill: #1E3A8A; }
+      .sec-green { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 14.5px; font-weight: 700; fill: #065F46; }
+      .box-title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 700; fill: #0F172A; }
+      .body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 11.5px; fill: #334155; }
+      .muted { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 11px; fill: #64748B; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; fill: #1E293B; }
+      .mono-sm { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 10.5px; fill: #334155; }
+      .mono-blue { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; font-weight: 600; fill: #1D4ED8; }
+      .mono-green { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; font-weight: 600; fill: #047857; }
+      .arrow { stroke: #475569; stroke-width: 1.5; fill: none; }
+      .arrow-blue { stroke: #2563EB; stroke-width: 1.6; fill: none; }
+    </style>
+    <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#475569"/>
+    </marker>
+    <marker id="ah-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#2563EB"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Frame -->
+  <rect x="8" y="8" width="1184" height="704" rx="14" class="outer"/>
+
+  <!-- Header -->
+  <text x="30" y="42" class="title">Instinct</text>
+  <text x="118" y="42" class="subtitle">C++20 / CUDA Looped Inference Runtime</text>
+  <text x="1170" y="41" text-anchor="end" class="mono">RTX 3070 Ti (SM 8.6 · 608.1 GB/s) · 432.3 GB/s Achieved (71.1%) · cos = 0.999961</text>
+  <line x1="28" y1="56" x2="1172" y2="56" stroke="#E2E8F0" stroke-width="1"/>
+
+  <!-- LEFT COLUMN: CUDA Graph Execution Pipeline -->
+  <rect x="28" y="72" width="356" height="544" rx="10" class="card-slate"/>
+  <text x="44" y="96" class="sec-blue">CUDA Graph Decode Loop</text>
+  <text x="44" y="113" class="mono-sm">Zero host syncs · single graph replay per token</text>
+
+  <!-- Format v4 -->
+  <rect x="44" y="128" width="324" height="42" rx="7" class="box"/>
+  <text x="206" y="146" text-anchor="middle" class="box-title">Format v4 .engine (mmap + CRC)</text>
+  <text x="206" y="162" text-anchor="middle" class="mono-sm">Split W_s / W_h · LoRAs · HaltingGate · BF16</text>
+  <line x1="206" y1="170" x2="206" y2="188" class="arrow" marker-end="url(#ah)"/>
+
+  <!-- Prelude + Hoisted Projection -->
+  <rect x="44" y="190" width="324" height="56" rx="7" class="box"/>
+  <text x="206" y="209" text-anchor="middle" class="box-title">1. Prelude (×2) + Hoisted Q = H·W_hᵀ</text>
+  <text x="206" y="225" text-anchor="middle" class="mono-sm">Computed ONCE outside recurrent loop</text>
+  <text x="206" y="240" text-anchor="middle" class="mono-blue">-43.75% adapter FLOPs at R = 8</text>
+  <line x1="206" y1="246" x2="206" y2="266" class="arrow-blue" marker-end="url(#ah-blue)"/>
+
+  <!-- Core Loop -->
+  <rect x="44" y="268" width="324" height="222" rx="9" class="card-blue"/>
+  <text x="58" y="288" class="sec-blue">2. Recurrent Core (× R)</text>
+  <rect x="268" y="273" width="88" height="20" rx="5" class="pill-blue"/>
+  <text x="312" y="287" text-anchor="middle" class="mono-blue">CUDA Graph</text>
+
+  <rect x="58" y="300" width="262" height="42" rx="6" class="box-blue"/>
+  <text x="189" y="317" text-anchor="middle" class="box-title">Fused Split-Adapter (cuBLASLt β=1.0)</text>
+  <text x="189" y="333" text-anchor="middle" class="mono-sm">Z_t = S_t·W_sᵀ + Q + LoRA_r(S_t, H)</text>
+  <line x1="189" y1="342" x2="189" y2="356" class="arrow-blue" marker-end="url(#ah-blue)"/>
+
+  <rect x="58" y="358" width="262" height="58" rx="6" class="box-blue"/>
+  <text x="189" y="375" text-anchor="middle" class="box-title">Even r: Write Paged KV + Split-K GQA</text>
+  <text x="189" y="391" text-anchor="middle" class="mono-sm">Fused RMSNorm → QKV → Paged KV</text>
+  <text x="189" y="406" text-anchor="middle" class="mono-green">Odd r: reuse owner KV (2× cut)</text>
+  <line x1="189" y1="416" x2="189" y2="430" class="arrow-blue" marker-end="url(#ah-blue)"/>
+
+  <rect x="58" y="432" width="262" height="42" rx="6" class="box-blue"/>
+  <text x="189" y="449" text-anchor="middle" class="box-title">Fused SwiGLU + Residual Sandwich Norm</text>
+  <text x="189" y="465" text-anchor="middle" class="mono-sm">bf16x2 SiLU(gate)⊙up · Per-Loop LoRA</text>
+
+  <!-- Loopback arrow -->
+  <path d="M 320 453 L 352 453 L 352 321 L 324 321" class="arrow-blue" marker-end="url(#ah-blue)"/>
+
+  <line x1="206" y1="490" x2="206" y2="508" class="arrow" marker-end="url(#ah)"/>
+
+  <!-- Coda + Verify -->
+  <rect x="44" y="510" width="324" height="42" rx="7" class="box"/>
+  <text x="206" y="528" text-anchor="middle" class="box-title">3. Coda (×2) + Tied LM Head</text>
+  <text x="206" y="544" text-anchor="middle" class="mono-sm">Fixed coda KV offset · safe for shallow drafts</text>
+  <line x1="206" y1="552" x2="206" y2="566" class="arrow" marker-end="url(#ah)"/>
+
+  <rect x="44" y="568" width="324" height="34" rx="7" class="pill-green"/>
+  <text x="206" y="589" text-anchor="middle" class="mono-green">Argmax / Self-Speculative Verify (K+1 tokens)</text>
+
+  <!-- RIGHT TOP: Custom SM 8.6 Kernel Stack (2x2) -->
+  <rect x="400" y="72" width="772" height="244" rx="10" class="card-blue"/>
+  <text x="418" y="96" class="sec-blue">Custom SM 8.6 CUDA Kernel Stack</text>
+  <text x="1154" y="96" text-anchor="end" class="mono-blue">Zero PyTorch in generation loop · cuBLASLt TN + hand-written kernels</text>
+
+  <!-- K1 -->
+  <rect x="418" y="110" width="362" height="90" rx="8" class="box-blue"/>
+  <text x="432" y="130" class="box-title">Fused bf16x2 Sandwich Norm &amp; SwiGLU</text>
+  <text x="432" y="148" class="body">Fuses residual add + RMSNorm + next-norm in one</text>
+  <text x="432" y="164" class="body">pass; eliminates ~40 global-memory round-trips/tok.</text>
+  <text x="432" y="186" class="mono-blue">cuBLASLt native column-major TN (zero transpose)</text>
+
+  <!-- K2 -->
+  <rect x="794" y="110" width="360" height="90" rx="8" class="box-blue"/>
+  <text x="808" y="130" class="box-title">Split-K 4:1 GQA FlashDecoding</text>
+  <text x="808" y="148" class="body">Vectorized uint4/uint2 KV loads, online softmax</text>
+  <text x="808" y="164" class="body">across KV splits, parallelized for long contexts.</text>
+  <text x="808" y="186" class="mono-green">3.86× speedup at 1,536 ctx (36.9 → 142.3 tok/s)</text>
+
+  <!-- K3 -->
+  <rect x="418" y="212" width="362" height="90" rx="8" class="box-blue"/>
+  <text x="432" y="232" class="box-title">Vectorized INT8 Paged KV + 2:1 Sharing</text>
+  <text x="432" y="250" class="body">Symmetric per-head-token int8 + fp16 scale stored</text>
+  <text x="432" y="266" class="body">in paged arena; paired with 2:1 cross-loop sharing.</text>
+  <text x="432" y="288" class="mono-blue">4× smaller KV footprint · cos = 0.999961 parity</text>
+
+  <!-- K4 -->
+  <rect x="794" y="212" width="360" height="90" rx="8" class="box-blue"/>
+  <text x="808" y="232" class="box-title">Lossless Self-Speculative Decoding</text>
+  <text x="808" y="250" class="body">Separate CUDA Graphs for shallow draft (B=1, R_d)</text>
+  <text x="808" y="266" class="body">and parallel verify (B=K+1, R_t) with exact s₀.</text>
+  <text x="808" y="288" class="mono-green">Breaks 1-token GDDR6X ceiling losslessly</text>
+
+  <!-- RIGHT BOTTOM: Iterative Roofline Benchmark Chart -->
+  <rect x="400" y="332" width="772" height="284" rx="10" class="card-slate"/>
+  <text x="418" y="356" class="sec-title">Iterative Roofline (RTX 3070 Ti · 608.1 GB/s)</text>
+  <text x="1154" y="356" text-anchor="end" class="mono-sm">Gray: Iter 0 (Naive) · Blue/Green: Iter 4 (CUDA Graphs)</text>
+
+  <!-- Row 1: R=4 B=1 -->
+  <text x="418" y="390" class="box-title">R=4, B=1 (256 ctx)</text>
+  <text x="418" y="405" class="muted">20 effective layers</text>
+  <rect x="572" y="376" width="168" height="12" rx="3" fill="#CBD5E1"/>
+  <text x="748" y="386" class="mono-sm">55.9 tok/s (36.2% BW)</text>
+  <rect x="572" y="393" width="340" height="14" rx="3" fill="#2563EB"/>
+  <text x="920" y="404" class="mono-blue">112.9 tok/s · 2.02× (71.1% BW)</text>
+
+  <!-- Row 2: R=6 B=1 -->
+  <text x="418" y="446" class="box-title">R=6, B=1 (256 ctx)</text>
+  <text x="418" y="461" class="muted">28 effective layers</text>
+  <rect x="572" y="432" width="121" height="12" rx="3" fill="#CBD5E1"/>
+  <text x="701" y="442" class="mono-sm">40.1 tok/s (35.7% BW)</text>
+  <rect x="572" y="449" width="246" height="14" rx="3" fill="#2563EB"/>
+  <text x="826" y="460" class="mono-blue">81.8 tok/s · 2.04× (70.5% BW)</text>
+
+  <!-- Row 3: R=8 B=1 -->
+  <text x="418" y="502" class="box-title">R=8, B=1 (256 ctx)</text>
+  <text x="418" y="517" class="muted">36 effective layers</text>
+  <rect x="572" y="488" width="94" height="12" rx="3" fill="#CBD5E1"/>
+  <text x="674" y="498" class="mono-sm">31.3 tok/s (35.4% BW)</text>
+  <rect x="572" y="505" width="195" height="14" rx="3" fill="#2563EB"/>
+  <text x="775" y="516" class="mono-blue">64.8 tok/s · 2.07× (70.9% BW)</text>
+
+  <!-- Row 4: R=8 B=4 1536 ctx -->
+  <text x="418" y="558" class="box-title">R=8, B=4 (1,536 ctx)</text>
+  <text x="418" y="573" class="muted">Long-context GQA</text>
+  <rect x="572" y="544" width="88" height="12" rx="3" fill="#CBD5E1"/>
+  <text x="668" y="554" class="mono-sm">36.9 tok/s (104.2 ms/tok)</text>
+  <rect x="572" y="561" width="340" height="14" rx="3" fill="#059669"/>
+  <text x="920" y="572" class="mono-green">142.3 tok/s · 3.86× (27.0 ms/tok)</text>
+
+  <!-- Batch=8 callout -->
+  <text x="418" y="604" class="mono-sm">Batched throughput (R=8, B=8, 256 ctx):  208.3 → 345.2 tok/s (+1.66× · 303.9 GB/s · 50.0% peak BW)</text>
+
+  <!-- Footer -->
+  <rect x="28" y="632" width="1144" height="66" rx="9" class="box"/>
+  <text x="48" y="655" class="box-title">Apple Silicon MLX / Metal Backend</text>
+  <text x="48" y="673" class="mono-sm">Gemma 4 26B A4B (65 tok/s) · Qwen3.5-4B (76 tok/s)</text>
+  <text x="48" y="688" class="muted">850M-Looped (~34–39 tok/s) · Paged KV + Split-K Metal</text>
+
+  <line x1="436" y1="644" x2="436" y2="688" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="456" y="655" class="box-title">macOS Workspace App &amp; Agent Runtime</text>
+  <text x="456" y="673" class="mono-sm">Swift WKWebView · SQLite journaled sub-agents</text>
+  <text x="456" y="688" class="muted">Prefix caching · sandboxed file edits · rewind</text>
+
+  <line x1="828" y1="644" x2="828" y2="688" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="848" y="655" class="box-title">Verified Numerical Parity</text>
+  <text x="848" y="673" class="mono-sm">Prefill cos = 0.999961 vs PyTorch BF16 (R=8)</text>
+  <text x="848" y="688" class="muted">Exact token-for-token Iter 0 ↔ Iter 4 greedy match</text>
+</svg>
