@@ -14,8 +14,6 @@ turns as the context fills.
 [Install and use the Mac app](docs/app.md). [Share your models with anyone, anywhere](docs/guests.md), with
 their files kept on their own computer.
 
-![Instinct C++20/CUDA Looped Runtime](docs/architecture-instinct-cuda.svg)
-
 ## The inference engine
 
 Underneath is an LLM inference engine written from scratch in Python and C++/CUDA,
